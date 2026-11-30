@@ -287,21 +287,66 @@ function validateConfig(config) {
     }
 }
 
+// Azure SQL serverless databases pause when idle. The first connection after a pause fails or
+// times out while the database wakes up (usually 20-60 seconds). Static Web Apps stops an API
+// request after 45 seconds, so keep trying for up to WAKE_UP_BUDGET_MS, but only for
+// "asleep / unreachable" errors; a wrong password or a SQL error fails straight away.
+const WAKE_UP_BUDGET_MS = 38000;
+const WAKE_UP_RETRY_DELAY_MS = 2000;
+const WAKE_UP_ERROR_NUMBERS = new Set([40613, 40197, 40501, 49918, 49919, 49920, 4060, 10928, 10929]);
+
+function isWakeUpError(err) {
+    if (!err) return false;
+    const code = String(err.code || (err.originalError && err.originalError.code) || '').toUpperCase();
+    const number = Number(err.number || (err.originalError && err.originalError.number) || (err.originalError && err.originalError.info && err.originalError.info.number));
+    const message = String(err.message || '').toLowerCase();
+    if (code === 'ELOGIN' && !WAKE_UP_ERROR_NUMBERS.has(number) && !message.includes('not currently available')) return false;
+    return ['ETIMEOUT', 'ESOCKET', 'ECONNRESET', 'ECONNCLOSED', 'ECONNREFUSED'].includes(code)
+        || WAKE_UP_ERROR_NUMBERS.has(number)
+        || message.includes('not currently available')
+        || message.includes('failed to connect');
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function connectWithWakeUp(config, onPool) {
+    const deadline = Date.now() + WAKE_UP_BUDGET_MS;
+    let attempt = 0;
+    for (;;) {
+        attempt += 1;
+        const remaining = deadline - Date.now();
+        const pool = new sql.ConnectionPool({ ...config, connectionTimeout: Math.max(5000, remaining) });
+        onPool(pool);
+        try {
+            await pool.connect();
+            if (attempt > 1) {
+                try { console.warn(`Database connected after ${attempt} attempts (it was waking up).`); } catch (_) {}
+            }
+            return pool;
+        } catch (err) {
+            try { await pool.close(); } catch (_) { /* never opened */ }
+            const left = deadline - Date.now();
+            if (!isWakeUpError(err) || left < WAKE_UP_RETRY_DELAY_MS + 3000) throw err;
+            await sleep(WAKE_UP_RETRY_DELAY_MS);
+        }
+    }
+}
+
 async function getPool() {
     if (!poolPromise) {
         const config = getConfig();
         validateConfig(config);
 
-        const pool = new sql.ConnectionPool(config);
         let connectPromise;
+        const watch = (pool) => {
+            pool.on('error', () => {
+                if (poolPromise === connectPromise) {
+                    poolPromise = null;
+                }
+            });
+        };
 
-        pool.on('error', () => {
-            if (poolPromise === connectPromise) {
-                poolPromise = null;
-            }
-        });
-
-        connectPromise = pool.connect().catch((err) => {
+        connectPromise = connectWithWakeUp(config, watch).catch((err) => {
             if (poolPromise === connectPromise) {
                 poolPromise = null;
             }
@@ -390,6 +435,7 @@ async function resetPool() {
 
 module.exports = {
     sql,
+    isWakeUpError,
     execute,
     getConfig,
     getPool,
