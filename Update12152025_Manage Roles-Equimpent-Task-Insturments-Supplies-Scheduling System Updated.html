@@ -60,6 +60,7 @@
                 if (!wasSignedIn) return;
                 signingOut = true;
                 try { SESSION_KEYS.forEach(function (k) { localStorage.removeItem(k); }); } catch (_) {}
+                try { if (typeof window.rdRenderOfficeAccess === 'function') window.rdRenderOfficeAccess(); } catch (_) {}
                 setTimeout(function () {
                     try { if (typeof window.showNotification === 'function') window.showNotification('Your session has ended. Please sign in again.', 'warning'); } catch (_) {}
                     if (typeof window.checkAuth === 'function') window.checkAuth(); else window.location.reload();
@@ -78,7 +79,14 @@
                     init.headers = headers;
                 }
                 return nativeFetch(resource, init).then(function (res) {
-                    if (res && res.status === 401 && !/\/api\/login(\b|\?|$)/i.test(url)) handleUnauthorized();
+                    // Only a request that carried the current sign-in can end it. A request sent
+                    // before signing in can come back after, and must not undo the new sign-in.
+                    if (res && res.status === 401 && token && token === getToken() && !/\/api\/login(\b|\?|$)/i.test(url)) handleUnauthorized();
+                    if (res && res.status === 403 && typeof window.rdOfficeAccessRefused === 'function') {
+                        res.clone().json().then(function (body) {
+                            if (body && (body.code === 'OFFICE_READ_ONLY' || body.code === 'OFFICE_LOCKED')) window.rdOfficeAccessRefused(body);
+                        }).catch(function () {});
+                    }
                     return res;
                 });
             };
@@ -145,11 +153,182 @@
                 return true;
             };
         })();
+
+        /* Office access: the server decides whether an office is on a free trial, read-only or
+           locked (api/shared/access.js). This shows a note at the top of every screen, a message
+           when a change is refused, and the locked screen. */
+        (function () {
+            var STORE_KEY = 'rdOfficeAccess';
+            var current = null;
+            try { current = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (_) { current = null; }
+
+            function signedIn() {
+                try { return !!localStorage.getItem('loggedInUser') && !!localStorage.getItem('rdAuthToken'); } catch (_) { return false; }
+            }
+            function day(iso) {
+                var d = iso ? new Date(iso) : null;
+                return d && !isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+            }
+            function esc(v) {
+                return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+                });
+            }
+            var KEPT = 'Your data is kept.';
+            var CANT_SAVE = 'you can look at everything, but changes can\'t be saved.';
+
+            function noteText(a) {
+                if (a.state === 'trial') {
+                    var n = Number(a.daysLeft) || 1;
+                    return 'Free trial: ' + n + ' day' + (n === 1 ? '' : 's') + ' left' + (a.trialEndsAt ? ' (ends ' + day(a.trialEndsAt) + ').' : '.');
+                }
+                if (a.reason === 'trial_ended') {
+                    return 'Your free trial ended on ' + day(a.trialEndsAt) + '. Until ' + day(a.readOnlyUntil) + ' the app is read-only: ' +
+                        CANT_SAVE + ' After that it will be locked. ' + KEPT + ' Contact ReformDental to keep using it.';
+                }
+                if (a.reason === 'cancelled') {
+                    return 'This office\'s subscription was cancelled. Until ' + day(a.readOnlyUntil) + ' the app is read-only: ' +
+                        CANT_SAVE + ' After that it will be locked. ' + KEPT;
+                }
+                if (a.reason === 'paused') return 'This office\'s subscription is paused, so the app is read-only: ' + CANT_SAVE;
+                if (a.reason === 'pending') return 'This office\'s subscription is waiting for approval, so the app is read-only for now: ' + CANT_SAVE;
+                return 'The app is read-only right now: ' + CANT_SAVE;
+            }
+            function lockText(a) {
+                if (a.reason === 'trial_ended') {
+                    return { title: 'Your free trial has ended', body: 'The free trial ended on ' + day(a.trialEndsAt) + ' and the read-only period ended on ' +
+                        day(a.readOnlyUntil) + '. ' + KEPT + ' Contact ReformDental to keep using the app.' };
+                }
+                if (a.reason === 'cancelled') {
+                    return { title: 'This office\'s subscription has ended', body: 'The subscription was cancelled' +
+                        (a.readOnlyUntil ? ' and the read-only period ended on ' + day(a.readOnlyUntil) : '') + '. ' + KEPT + ' Contact ReformDental to use the app again.' };
+                }
+                if (a.reason === 'rejected') {
+                    return { title: 'This office\'s subscription wasn\'t approved', body: KEPT + ' Contact ReformDental if you think this is a mistake.' };
+                }
+                return { title: 'This office can\'t use the app right now', body: KEPT + ' Contact ReformDental for help.' };
+            }
+
+            function render() {
+                if (!document.body) return;
+                var a = signedIn() && current && current.state ? current : null;
+                var state = a ? a.state : 'full';
+                document.documentElement.setAttribute('data-office-access', state);
+
+                var note = document.getElementById('rdOfficeAccessNote');
+                var hidden = state === 'trial' && (function () { try { return sessionStorage.getItem('rdTrialNoteHidden') === String(a.trialEndsAt); } catch (_) { return false; } })();
+                if ((state !== 'trial' && state !== 'readonly') || hidden) {
+                    if (note) note.remove();
+                } else {
+                    var host = document.querySelector('.main-content');
+                    if (host) {
+                        if (!note) {
+                            note = document.createElement('div');
+                            note.id = 'rdOfficeAccessNote';
+                            note.setAttribute('role', 'status');
+                            var tabs = document.getElementById('rdViewTabsBar');
+                            if (tabs && tabs.parentNode === host) tabs.insertAdjacentElement('afterend', note);
+                            else host.insertBefore(note, host.firstChild);
+                        }
+                        note.className = 'rd-office-note rd-office-note-' + state;
+                        note.innerHTML = '<i class="fas ' + (state === 'trial' ? 'fa-hourglass-half' : 'fa-eye') + '" aria-hidden="true"></i>' +
+                            '<span>' + esc(noteText(a)) + '</span>' +
+                            (state === 'trial' ? '<button type="button" class="rd-office-note-hide" aria-label="Hide for now">&times;</button>' : '');
+                        var hide = note.querySelector('.rd-office-note-hide');
+                        if (hide) hide.onclick = function () {
+                            try { sessionStorage.setItem('rdTrialNoteHidden', String(a.trialEndsAt)); } catch (_) {}
+                            render();
+                        };
+                    }
+                }
+
+                var lock = document.getElementById('rdOfficeLockScreen');
+                if (state !== 'locked') {
+                    if (lock) lock.remove();
+                    return;
+                }
+                if (!lock) {
+                    lock = document.createElement('div');
+                    lock.id = 'rdOfficeLockScreen';
+                    lock.setAttribute('role', 'dialog');
+                    lock.setAttribute('aria-modal', 'true');
+                    lock.setAttribute('aria-labelledby', 'rdOfficeLockTitle');
+                    document.body.appendChild(lock);
+                }
+                var t = lockText(a);
+                lock.innerHTML = '<div class="rd-office-lock-card"><i class="fas fa-lock" aria-hidden="true"></i>' +
+                    '<h2 id="rdOfficeLockTitle">' + esc(t.title) + '</h2><p>' + esc(t.body) + '</p>' +
+                    '<button type="button" class="rd-office-lock-signout">Sign out</button></div>';
+                lock.querySelector('.rd-office-lock-signout').onclick = function () {
+                    if (typeof window.logout === 'function') window.logout();
+                };
+            }
+
+            window.rdSetOfficeAccess = function (access) {
+                current = access && access.state ? access : { state: 'full' };
+                try { localStorage.setItem(STORE_KEY, JSON.stringify(current)); } catch (_) {}
+                render();
+            };
+            window.rdRefreshOfficeAccess = function () {
+                if (!signedIn()) { render(); return Promise.resolve(null); }
+                var base = (typeof window.API_BASE_URL === 'string' && window.API_BASE_URL.trim()) ? window.API_BASE_URL.trim().replace(/\/+$/, '') : '/api';
+                return fetch(base + '/office-status', { cache: 'no-store' })
+                    .then(function (res) { return res.ok ? res.json() : null; })
+                    .then(function (a) { if (a && a.state) window.rdSetOfficeAccess(a); return a; })
+                    .catch(function () { return null; });
+            };
+            // The app also saves things in the background. Only explain a refused change when
+            // someone actually did something in the last few seconds (not on the sign-in screen).
+            var lastActionAt = 0;
+            ['pointerdown', 'keydown', 'submit'].forEach(function (type) {
+                document.addEventListener(type, function (e) {
+                    var target = e && e.target;
+                    if (target && target.closest && target.closest('#loginScreen')) return;
+                    lastActionAt = Date.now();
+                }, true);
+            });
+            var lastToast = 0;
+            window.rdOfficeAccessRefused = function (body) {
+                if (body && body.access && body.access.state) window.rdSetOfficeAccess(body.access);
+                if (body && body.code === 'OFFICE_READ_ONLY' && Date.now() - lastActionAt < 5000 && Date.now() - lastToast > 4000) {
+                    lastToast = Date.now();
+                    if (typeof window.showNotification === 'function') {
+                        window.showNotification('This office is read-only, so that change wasn\'t saved.', 'warning');
+                    }
+                }
+            };
+            window.rdRenderOfficeAccess = render;
+
+            var style = document.createElement('style');
+            style.id = 'rdOfficeAccessStyles';
+            style.textContent = [
+                '.rd-office-note{display:flex;align-items:flex-start;gap:.6rem;margin:8px 0 6px;padding:.6rem .9rem;border-radius:10px;font-size:.9rem;line-height:1.45;color:var(--text-primary,#1f2937);position:sticky;top:38px;z-index:40;}',
+                '.rd-office-note>i{margin-top:.2rem;}',
+                '.rd-office-note-trial{background:rgba(15,94,117,.10);border:1px solid rgba(15,94,117,.35);}',
+                '.rd-office-note-trial>i{color:#0F5E75;}',
+                '.rd-office-note-readonly{background:rgba(245,158,11,.14);border:1px solid rgba(217,119,6,.55);}',
+                '.rd-office-note-readonly>i{color:#b45309;}',
+                '.rd-office-note-hide{margin-left:auto;background:none;border:none;font-size:1.25rem;line-height:1;cursor:pointer;color:inherit;padding:0 .25rem;}',
+                '#rdOfficeLockScreen{position:fixed;inset:0;z-index:2147483000;background:rgba(15,23,42,.75);display:flex;align-items:center;justify-content:center;padding:1.5rem;}',
+                '.rd-office-lock-card{background:var(--bg-primary,#fff);color:var(--text-primary,#1f2937);max-width:440px;width:100%;border-radius:14px;padding:2rem;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.3);}',
+                '.rd-office-lock-card .fa-lock{font-size:2rem;color:#0F5E75;}',
+                '.rd-office-lock-card h2{margin:.75rem 0 .5rem;font-size:1.3rem;}',
+                '.rd-office-lock-card p{margin:0 0 1.25rem;color:var(--text-secondary,#4b5563);line-height:1.5;}',
+                '.rd-office-lock-signout{background:#0F5E75;color:#fff;border:none;border-radius:8px;padding:.6rem 1.4rem;font-weight:600;cursor:pointer;}'
+            ].join('\n');
+            (document.head || document.documentElement).appendChild(style);
+
+            document.addEventListener('DOMContentLoaded', function () {
+                render();
+                setTimeout(window.rdRefreshOfficeAccess, 2000);
+                setInterval(window.rdRefreshOfficeAccess, 10 * 60 * 1000);
+            });
+        })();
     </script>
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261130-blank-office-v220';
+                const buildVersion = '20261130-trial-access-v221';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -12450,6 +12629,7 @@
 
             let didLogin = false;
             let officeChanged = false;
+            let officeAccessAtLogin = null;
 
             try {
                 let sessionUser = null;
@@ -12475,6 +12655,7 @@
                         if (typeof window.rdApplyOfficeSwitch === 'function') {
                             officeChanged = window.rdApplyOfficeSwitch(result.user.officeKey);
                         }
+                        officeAccessAtLogin = result.user.officeAccess || null;
 
                         const role = result.user.role || 'user';
                         const firstName = result.user.firstName || '';
@@ -12534,6 +12715,9 @@
                         window.applyTenantCacheResetForUser(null, normalizedSessionUser);
                     }
                     startOrRefreshLoginSession(normalizedSessionUser, 'login');
+                    if (typeof window.rdSetOfficeAccess === 'function') {
+                        window.rdSetOfficeAccess(officeAccessAtLogin || { state: 'full' });
+                    }
 
                     // Show success
                     if (errorDiv) {
@@ -81591,6 +81775,13 @@ window.addEventListener('load', function() {
                     actionBtns.push(`<button onclick="adminCancelSubscription(${s.Id}, false)" title="Confirm cancellation" style="background: #ef4444; color: white; border: none; width: 32px; height: 32px; border-radius: 6px; cursor: pointer;"><i class="fas fa-check"></i></button>`);
                     actionBtns.push(`<button onclick="approveSubscription(${s.Id})" title="Keep active (deny cancel)" style="background: #10b981; color: white; border: none; width: 32px; height: 32px; border-radius: 6px; cursor: pointer;"><i class="fas fa-undo"></i></button>`);
                 }
+                const access = s.OfficeAccess || {};
+                if (access.state === 'trial' || access.state === 'readonly' || access.state === 'locked') {
+                    actionBtns.push(`<button onclick="extendSubscriptionTrial(${s.Id})" title="Extend trial" aria-label="Extend trial" style="background: var(--bg-secondary); color: #0F5E75; border: 1px solid var(--border-color); width: 32px; height: 32px; border-radius: 6px; cursor: pointer;"><i class="fas fa-hourglass-half"></i></button>`);
+                }
+                if (s.TrialEndsAt) {
+                    actionBtns.push(`<button onclick="markSubscriptionPaid(${s.Id})" title="Mark as paid (end trial)" aria-label="Mark as paid" style="background: var(--bg-secondary); color: #10b981; border: 1px solid var(--border-color); width: 32px; height: 32px; border-radius: 6px; cursor: pointer;"><i class="fas fa-dollar-sign"></i></button>`);
+                }
                 if (isActive) {
                     actionBtns.push(`<button onclick="adminCancelSubscription(${s.Id}, false)" title="Cancel subscription" style="background: var(--bg-secondary); color: #ef4444; border: 1px solid var(--border-color); width: 32px; height: 32px; border-radius: 6px; cursor: pointer;"><i class="fas fa-ban"></i></button>`);
                 }
@@ -81605,12 +81796,42 @@ window.addEventListener('load', function() {
                             <div style="font-weight: 600;">${_escSub(s.PlanName || '—')}</div>
                             <div style="font-size: 0.8rem; color: var(--text-tertiary);">$${Number(s.PlanPrice || 0).toFixed(2)} / ${String(s.PlanBillingCycle || 'monthly').toLowerCase() === 'yearly' ? 'yr' : 'mo'}</div>
                         </td>
-                        <td style="padding: 0.75rem 1rem;">${_subStatusBadge(s.Status)}</td>
+                        <td style="padding: 0.75rem 1rem;">${_subStatusBadge(s.Status)}${_subAccessLine(s)}</td>
                         <td style="padding: 0.75rem 1rem; color: var(--text-primary);">${Number(s.ClinicCount || 0)} / ${Number(s.PlanMaxClinics || 1)}</td>
                         <td style="padding: 0.75rem 1rem; color: var(--text-secondary); font-size: 0.85rem;">${_fmtSubDate(s.RequestedAt)}</td>
                         <td style="padding: 0.75rem 1rem; text-align: center;"><div style="display: inline-flex; gap: 0.25rem;">${actionBtns.join('')}</div></td>
                     </tr>`;
             }).join('');
+        }
+
+        // Trial / read-only / locked, as worked out by the server (api/shared/access.js).
+        function _subAccessLine(s) {
+            const a = (s && s.OfficeAccess) || null;
+            if (!a) return '';
+            const d = (iso) => { const x = iso ? new Date(iso) : null; return x && !isNaN(x.getTime()) ? x.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''; };
+            let text = '';
+            let color = 'var(--text-tertiary)';
+            if (a.state === 'trial') text = `Trial · ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'} left`;
+            else if (a.state === 'readonly') { text = a.readOnlyUntil ? `Read-only until ${d(a.readOnlyUntil)}` : 'Read-only'; color = '#b45309'; }
+            else if (a.state === 'locked') { text = 'Locked'; color = '#b91c1c'; }
+            else if (String(s.Status || '').toLowerCase() === 'active' && !s.TrialEndsAt) text = 'Paid';
+            return text ? `<div style="font-size: 0.75rem; margin-top: 4px; font-weight: 600; color: ${color};">${_escSub(text)}</div>` : '';
+        }
+
+        async function extendSubscriptionTrial(id) {
+            const raw = prompt('Add how many trial days? They count from today, or from the current trial end if that is later.', '14');
+            if (raw === null) return;
+            const days = parseInt(raw, 10);
+            if (!Number.isInteger(days) || days < 1 || days > 365) {
+                if (typeof showNotification === 'function') showNotification('Enter between 1 and 365 days.', 'warning');
+                return;
+            }
+            await _subscriptionAction(id, 'extend-trial', { actorUserId: _currentActorId(), days }, `Trial extended by ${days} day${days === 1 ? '' : 's'}`);
+        }
+
+        async function markSubscriptionPaid(id) {
+            if (!confirm('Mark this office as paid? Their trial ends and they get full access.')) return;
+            await _subscriptionAction(id, 'end-trial', { actorUserId: _currentActorId() }, 'Marked as paid');
         }
 
         async function approveSubscription(id) {
@@ -81997,6 +82218,8 @@ window.addEventListener('load', function() {
         window.renderSubscriptionsList = renderSubscriptionsList;
         window.setSubscriptionsStatusFilter = setSubscriptionsStatusFilter;
         window.approveSubscription = approveSubscription;
+        window.extendSubscriptionTrial = extendSubscriptionTrial;
+        window.markSubscriptionPaid = markSubscriptionPaid;
         window.rejectSubscription = rejectSubscription;
         window.adminCancelSubscription = adminCancelSubscription;
         window.openSubscriptionDetail = openSubscriptionDetail;

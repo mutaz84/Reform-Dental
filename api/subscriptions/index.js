@@ -1,5 +1,15 @@
 const { sql, getPool, resetPool } = require('../shared/database');
 const { isPlatformAdmin, getRequestUserId } = require('../shared/tenant');
+const { clearAccessCache, accessFromSubscription } = require('../shared/access');
+const { houseSubscriptionId } = require('../shared/office');
+
+// Each row gets OfficeAccess (full / trial / readonly / locked) so the admin screen can show it.
+// The house office is always full.
+async function withOfficeAccess(pool, rows) {
+    let houseId = null;
+    try { houseId = await houseSubscriptionId(pool); } catch (_) { houseId = null; }
+    return rows.map((row) => (row ? { ...row, OfficeAccess: row.Id === houseId ? accessFromSubscription(null) : accessFromSubscription(row) } : row));
+}
 
 const VALID_STATUSES = ['pending', 'active', 'cancellation_requested', 'cancelled', 'rejected', 'paused'];
 
@@ -205,7 +215,7 @@ module.exports = async function (context, req) {
                     }
                 }
                 const sub = await fetchSubscriptionFull(pool, id);
-                context.res = { status: 200, headers, body: sub };
+                context.res = { status: 200, headers, body: sub ? (await withOfficeAccess(pool, [sub]))[0] : sub };
                 return;
             }
             if (id && action === 'events') {
@@ -243,7 +253,7 @@ module.exports = async function (context, req) {
                 ownerUserId: listOwnerUserId === null ? undefined : listOwnerUserId,
                 subColumns
             });
-            context.res = { status: 200, headers, body: list };
+            context.res = { status: 200, headers, body: await withOfficeAccess(pool, list) };
             return;
         }
 
@@ -255,7 +265,7 @@ module.exports = async function (context, req) {
                 //   approve / reject / note / welcome-email   → platform admin only
                 //   cancel / change-plan / add-clinic /
                 //   remove-clinic                              → platform admin OR subscription owner
-                const PLATFORM_ONLY_ACTIONS = new Set(['approve', 'reject', 'note', 'welcome-email']);
+                const PLATFORM_ONLY_ACTIONS = new Set(['approve', 'reject', 'note', 'welcome-email', 'extend-trial', 'end-trial']);
                 if (!callerIsPlatformAdmin) {
                     if (PLATFORM_ONLY_ACTIONS.has(action)) {
                         context.res = { status: 403, headers, body: { error: 'Only the platform administrator can perform this action.' } };
@@ -267,10 +277,43 @@ module.exports = async function (context, req) {
                         return;
                     }
                 }
+                if (action === 'extend-trial') {
+                    // Gives the office more trial time, counted from today or from the current end
+                    // date, whichever is later. Also lifts read-only / locked if the trial had ended.
+                    if (!hasColumn(subColumns, 'TrialEndsAt')) { context.res = { status: 400, headers, body: { error: 'This database has no trial dates.' } }; return; }
+                    const days = toIntOrNull(getBodyValue(body, 'days', 'Days'));
+                    if (!days || days < 1 || days > 365) { context.res = { status: 400, headers, body: { error: 'Enter between 1 and 365 days.' } }; return; }
+                    const r = await pool.request().input('id', sql.Int, id).input('days', sql.Int, days).query(`
+                        UPDATE Subscriptions
+                           SET TrialEndsAt = DATEADD(DAY, @days, CASE WHEN TrialEndsAt IS NOT NULL AND TrialEndsAt > GETUTCDATE() THEN TrialEndsAt ELSE GETUTCDATE() END),
+                               Status = CASE WHEN Status IN ('cancelled', 'rejected', 'paused', 'pending') THEN 'active' ELSE Status END${hasColumn(subColumns, 'ModifiedDate') ? ', ModifiedDate=GETUTCDATE()' : ''}
+                         OUTPUT INSERTED.TrialEndsAt
+                         WHERE Id=@id`);
+                    if (!r.recordset || !r.recordset[0]) { context.res = { status: 404, headers, body: { error: 'Subscription not found' } }; return; }
+                    clearAccessCache();
+                    await logEvent(pool, id, 'trial_extended', actorUserId || callerUserId, { days, trialEndsAt: r.recordset[0].TrialEndsAt });
+                    context.res = { status: 200, headers, body: { message: `Trial extended by ${days} day(s)`, trialEndsAt: r.recordset[0].TrialEndsAt } };
+                    return;
+                }
+                if (action === 'end-trial') {
+                    // The office has paid: no trial date any more, full access.
+                    if (!hasColumn(subColumns, 'TrialEndsAt')) { context.res = { status: 400, headers, body: { error: 'This database has no trial dates.' } }; return; }
+                    const sets = ["TrialEndsAt = NULL", "Status = 'active'"];
+                    if (hasColumn(subColumns, 'ApprovedAt')) sets.push('ApprovedAt = ISNULL(ApprovedAt, GETUTCDATE())');
+                    if (hasColumn(subColumns, 'LastPaidOn')) sets.push('LastPaidOn = CAST(GETUTCDATE() AS DATE)');
+                    if (hasColumn(subColumns, 'ModifiedDate')) sets.push('ModifiedDate = GETUTCDATE()');
+                    const r = await pool.request().input('id', sql.Int, id).query(`UPDATE Subscriptions SET ${sets.join(', ')} WHERE Id=@id`);
+                    if (!r.rowsAffected || !r.rowsAffected[0]) { context.res = { status: 404, headers, body: { error: 'Subscription not found' } }; return; }
+                    clearAccessCache();
+                    await logEvent(pool, id, 'trial_ended_paid', actorUserId || callerUserId, null);
+                    context.res = { status: 200, headers, body: { message: 'Marked as paid. The office has full access.' } };
+                    return;
+                }
                 if (action === 'approve') {
                     await pool.request()
                         .input('id', sql.Int, id)
                         .query(`UPDATE Subscriptions SET Status='active', ApprovedAt=GETUTCDATE()${hasColumn(subColumns, 'ModifiedDate') ? ', ModifiedDate=GETUTCDATE()' : ''} WHERE Id=@id`);
+                    clearAccessCache();
                     await logEvent(pool, id, 'approved', actorUserId, null);
                     context.res = { status: 200, headers, body: { message: 'Subscription approved' } };
                     return;
@@ -280,6 +323,7 @@ module.exports = async function (context, req) {
                     await pool.request()
                         .input('id', sql.Int, id)
                         .query(`UPDATE Subscriptions SET Status='rejected'${hasColumn(subColumns, 'ModifiedDate') ? ', ModifiedDate=GETUTCDATE()' : ''} WHERE Id=@id`);
+                    clearAccessCache();
                     await logEvent(pool, id, 'rejected', actorUserId, reason ? { reason } : null);
                     context.res = { status: 200, headers, body: { message: 'Subscription rejected' } };
                     return;
@@ -293,6 +337,7 @@ module.exports = async function (context, req) {
                         .input('id', sql.Int, id)
                         .input('status', sql.NVarChar(30), newStatus)
                         .query(`UPDATE Subscriptions SET Status=@status${cancelClause}${hasColumn(subColumns, 'ModifiedDate') ? ', ModifiedDate=GETUTCDATE()' : ''} WHERE Id=@id`);
+                    clearAccessCache();
                     await logEvent(pool, id, requestOnly ? 'cancel_requested' : 'cancelled', actorUserId, reason ? { reason } : null);
                     context.res = { status: 200, headers, body: { message: requestOnly ? 'Cancellation requested' : 'Subscription cancelled' } };
                     return;
@@ -460,9 +505,18 @@ module.exports = async function (context, req) {
                 r.input('renewal', sql.Date, getBodyValue(body, 'nextRenewalDate', 'NextRenewalDate') || null);
                 sets.push('NextRenewalDate=@renewal');
             }
+            if (hasColumn(subColumns, 'TrialEndsAt') && (Object.prototype.hasOwnProperty.call(body, 'trialEndsAt') || Object.prototype.hasOwnProperty.call(body, 'TrialEndsAt'))) {
+                // A date sets the trial end; empty/null means paid (no trial).
+                const raw = getBodyValue(body, 'trialEndsAt', 'TrialEndsAt');
+                const when = raw ? new Date(raw) : null;
+                if (raw && Number.isNaN(when.getTime())) { context.res = { status: 400, headers, body: { error: 'Invalid trial end date' } }; return; }
+                r.input('trialEndsAt', sql.DateTime, when);
+                sets.push('TrialEndsAt=@trialEndsAt');
+            }
             if (sets.length === 0) { context.res = { status: 400, headers, body: { error: 'No valid fields provided' } }; return; }
             if (hasColumn(subColumns, 'ModifiedDate')) sets.push('ModifiedDate=GETUTCDATE()');
             await r.query(`UPDATE Subscriptions SET ${sets.join(', ')} WHERE Id=@id`);
+            clearAccessCache();
             await logEvent(pool, id, 'updated', actorUserId, { fields: Object.keys(body) });
             context.res = { status: 200, headers, body: { message: 'Subscription updated' } };
             return;
@@ -475,6 +529,7 @@ module.exports = async function (context, req) {
                 return;
             }
             await pool.request().input('id', sql.Int, id).query('DELETE FROM Subscriptions WHERE Id=@id');
+            clearAccessCache();
             context.res = { status: 200, headers, body: { message: 'Subscription deleted' } };
             return;
         }
@@ -487,4 +542,5 @@ module.exports = async function (context, req) {
     }
 };
 
-module.exports = require('../shared/auth').withAuth(module.exports);
+// A locked office can still look at its own subscription (see shared/access.js).
+module.exports = require('../shared/auth').withAuth(module.exports, { officeAccess: 'view' });

@@ -640,4 +640,7 @@ module.exports = async function (context, req) {
     }
 };
 
-module.exports = require('../shared/auth').withAuth(module.exports);
+// A read-only office (see shared/access.js) can still show who's online and mark messages read.
+module.exports = require('../shared/auth').withAuth(module.exports, {
+    readOnlyAllows: (req) => req.method === 'PUT' && ['status', 'markRead'].includes(String((req.query && req.query.action) || ''))
+});

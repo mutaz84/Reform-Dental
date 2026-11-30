@@ -182,10 +182,38 @@ function setTrustedUserHeader(req, uid) {
     headers['x-user-id'] = String(uid);
 }
 
+// Office access (free trial ended, cancelled, paused...): see shared/access.js.
+// Read-only offices can't add, change or delete; locked offices can't use the app at all.
+// options.officeAccess: 'skip' never checks (session tracking, the status endpoint);
+// 'view' lets a locked office still read (its own subscription).
+// options.readOnlyAllows(req): housekeeping writes a read-only office may still make
+// (chat presence, marking messages read).
+async function officeAccessRefusal(req, method, claims, options) {
+    if (options.officeAccess === 'skip') return null;
+    let access;
+    try {
+        const { getPool } = require('./database');
+        const { officeAccessForUser, MESSAGES } = require('./access');
+        access = await officeAccessForUser(await getPool(), claims.uid);
+        const reading = method === 'GET' || method === 'HEAD';
+        if (access.state === 'locked' && !(reading && options.officeAccess === 'view')) {
+            return { error: MESSAGES.locked, code: 'OFFICE_LOCKED', access };
+        }
+        const housekeeping = access.state === 'readonly' && typeof options.readOnlyAllows === 'function' && options.readOnlyAllows(req);
+        if ((access.state === 'readonly' || access.state === 'locked') && !reading && !housekeeping) {
+            return { error: MESSAGES.readonly, code: 'OFFICE_READ_ONLY', access };
+        }
+    } catch (_) {
+        return null; // never lock anyone out because the check itself failed
+    }
+    return null;
+}
+
 /**
  * Wrap an Azure Functions (v3) handler so it requires a valid session token.
  * options.publicMethods: HTTP methods that stay open (e.g. ['GET'] for public plan lists).
  * options.public: true leaves the whole function open (login, signup).
+ * options.officeAccess: see officeAccessRefusal above.
  */
 function withAuth(handler, options = {}) {
     const publicAll = options.public === true;
@@ -209,6 +237,11 @@ function withAuth(handler, options = {}) {
 
         req.authUser = { id: claims.uid, username: claims.usr, role: claims.role };
         setTrustedUserHeader(req, claims.uid);
+        const refusal = await officeAccessRefusal(req, method, claims, options);
+        if (refusal) {
+            context.res = { status: 403, headers: CORS_HEADERS, body: refusal };
+            return;
+        }
         return handler(context, req);
     };
 }

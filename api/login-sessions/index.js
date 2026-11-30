@@ -555,4 +555,5 @@ module.exports = async function (context, req) {
     }
 };
 
-module.exports = require('../shared/auth').withAuth(module.exports);
+// Session tracking keeps working whatever the office's subscription state (see shared/access.js).
+module.exports = require('../shared/auth').withAuth(module.exports, { officeAccess: 'skip' });
