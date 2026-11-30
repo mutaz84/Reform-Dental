@@ -87,7 +87,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261130-charts-off-v218';
+                const buildVersion = '20261130-missed-clockout-v219';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -113899,7 +113899,9 @@ console.log('? Global functions exported to window object');
                             throw new Error(`Attendance API returned non-JSON response at ${candidateUrl}: ${preview}`);
                         }
                     } catch (candidateError) {
-                        lastError = candidateError;
+                        // Fallback URLs that don't exist (404 or a web page) shouldn't hide the real error.
+                        const msg = String(candidateError?.message || '');
+                        if (!lastError || !/ (404|405|501):|<!doctype|<html|HTML instead of JSON/i.test(msg)) lastError = candidateError;
                     }
                 }
 
@@ -115983,7 +115985,9 @@ console.log('? Global functions exported to window object');
                 unauthorized_late_clock_in: 'Unauthorized late clock in',
                 unauthorized_early_clock_out: 'Unauthorized early clock out',
                 unauthorized_delay_clock_out: 'Unauthorized delayed clock out',
-                unscheduled_clock_in: 'Unscheduled clock in'
+                unscheduled_clock_in: 'Unscheduled clock in',
+                missed_clock_out: 'Missed clock-out',
+                clock_out_entered_by_employee: 'Clock-out time entered by employee'
             };
             return map[flag] || flag;
         }
@@ -117044,7 +117048,9 @@ console.log('? Global functions exported to window object');
             if (openRecords.length > 0) {
                 const oldestOpen = openRecords[0];
                 if (typeof showNotification === 'function') {
-                    showNotification(`You already have an open clock-in from ${formatDateTime(oldestOpen.clockIn)}. Please clock out first.`, 'warning');
+                    showNotification(isMissedClockOutRecord(oldestOpen)
+                        ? `You're still clocked in from ${formatDateTime(oldestOpen.clockIn)}. Enter the time you left on My Attendance, then clock in.`
+                        : `You already have an open clock-in from ${formatDateTime(oldestOpen.clockIn)}. Please clock out first.`, 'warning');
                 }
                 refreshAttendanceView();
                 return;
@@ -117105,6 +117111,50 @@ console.log('? Global functions exported to window object');
             refreshAttendanceView();
         }
 
+        // A clock-in open for more than 16 hours is a missed clock-out, not a shift still in progress.
+        function isMissedClockOutRecord(record) {
+            const started = new Date(record?.clockIn || 0).getTime();
+            return !!record?.clockIn && !record?.clockOut && Number.isFinite(started) && Date.now() - started > 16 * 60 * 60 * 1000;
+        }
+
+        // The employee enters the time they left; the record is flagged for the manager to review.
+        async function attendanceFixMissedClockOut(recordId, clockOutISO) {
+            const context = getCurrentUserContext();
+            const { username, displayName } = context;
+            if (!username) return false;
+            const record = getOpenRecordsForContext(context).find((r) => String(r.id || '') === String(recordId || ''));
+            if (!record) {
+                refreshAttendanceView();
+                return false;
+            }
+            const start = new Date(record.clockIn).getTime();
+            const end = new Date(clockOutISO).getTime();
+            if (!Number.isFinite(end) || end <= start || end - start > 24 * 60 * 60 * 1000 || end > Date.now()) {
+                if (typeof showNotification === 'function') showNotification('That time doesn\'t work. It has to be after you clocked in, within 24 hours, and not in the future.', 'warning');
+                return false;
+            }
+            const flags = (Array.isArray(record.flags) ? record.flags : [])
+                .filter((flag) => !/^clock[_-]?out[_-]?reason(?:[:_\-]).+/i.test(String(flag || '').trim()));
+            flags.push('missed_clock_out', 'clock_out_entered_by_employee', 'clock_out_reason_home');
+            record.clockOut = new Date(end).toISOString();
+            record.clockOutReason = 'home';
+            record.minutesWorked = Math.round((end - start) / 60000);
+            record.employeeClinic = record.employeeClinic || resolveClinicForEmployee(username) || null;
+            record.displayName = record.displayName || displayName;
+            record.flags = Array.from(new Set(flags));
+            updateRecord(record);
+            const synced = await syncRecordImmediately(record);
+            clearActiveClockRecordForContext(context, record.id);
+            addNotification('__managers__', `${displayName} entered a missed clock-out: ${formatDateTime(record.clockIn)} to ${formatDateTime(record.clockOut)} (${formatHours(record.minutesWorked)}). Please review.`, 'warning');
+            if (typeof showNotification === 'function') {
+                showNotification(synced
+                    ? 'Clock-out saved. You can clock in now.'
+                    : 'Clock-out saved on this device and will be sent to the server when the connection is back. You can clock in now.', synced ? 'success' : 'warning');
+            }
+            refreshAttendanceView();
+            return true;
+        }
+
         async function attendanceClockOut(reasonType = 'home') {
             const context = getCurrentUserContext();
             const { username, displayName } = context;
@@ -117126,6 +117176,14 @@ console.log('? Global functions exported to window object');
                         context.user?.personalEmail
                     ]
                 });
+
+            if (existing && existing.clockIn && isMissedClockOutRecord(existing)) {
+                if (typeof showNotification === 'function') {
+                    showNotification(`That clock-in is from ${formatDateTime(existing.clockIn)}. Enter the time you left on My Attendance instead.`, 'warning');
+                }
+                refreshAttendanceView();
+                return;
+            }
 
             if (!existing || !existing.clockIn) {
                 if (typeof showNotification === 'function') showNotification('Clock in first, then clock out.', 'warning');
@@ -117187,7 +117245,8 @@ console.log('? Global functions exported to window object');
             let autoClosedCount = 0;
             let staleSyncFailed = 0;
             if (openRecords.length > 1) {
-                const staleRecords = openRecords.filter((record) => String(record.id || '') !== String(existing.id || ''));
+                // Old missed clock-outs stay open for the employee to fix with the real time.
+                const staleRecords = openRecords.filter((record) => String(record.id || '') !== String(existing.id || '') && !isMissedClockOutRecord(record));
                 for (const record of staleRecords) {
                     const staleFlags = Array.isArray(record.flags) ? [...record.flags] : [];
                     staleFlags.push('auto_closed_duplicate_open');
@@ -119568,6 +119627,7 @@ console.log('? Global functions exported to window object');
 
         window.attendanceClockIn = attendanceClockIn;
         window.attendanceClockOut = attendanceClockOut;
+        window.attendanceFixMissedClockOut = attendanceFixMissedClockOut;
         window.auditAttendanceAbsences = auditAttendanceAbsences;
         window.submitPtoRequest = submitPtoRequest;
         window.startEditPtoRequest = startEditPtoRequest;
@@ -136901,6 +136961,16 @@ console.log('? Global functions exported to window object');
             var rows = d.dayRows(m.records, m.todayISO, { identityCandidates: m.ids });
             var latest = rows[0] || null;
             var worked = rows.reduce(function (s, r) { return s + Number(r.minutesWorked || 0); }, 0);
+            // A clock-in left open from an earlier shift blocks clocking in, so deal with it first.
+            var openMine = m.records.filter(function (r) { return d.matches(r, m.ids) && r.clockIn && !r.clockOut; })
+                .sort(function (a, b) { return new Date(a.clockIn) - new Date(b.clockIn); });
+            var missed = openMine.filter(function (r) { return Date.now() - new Date(r.clockIn).getTime() > 16 * 60 * 60 * 1000; })[0] || null;
+            if (missed) { renderMissed(el, m, missed); return; }
+            if (!(latest && latest.clockIn && !latest.clockOut) && openMine.length) {
+                // Overnight shift that started before midnight and is still going.
+                latest = openMine[openMine.length - 1];
+                worked = Math.max(0, Math.round((Date.now() - new Date(latest.clockIn).getTime()) / 60000));
+            }
             var sched = d.schedule(m.todayISO)[m.user] || null;
             var off = m.requests.some(function (r) { return d.inPto(r, m.todayISO); });
             var stateName = 'out';
@@ -136952,6 +137022,45 @@ console.log('? Global functions exported to window object');
                 + (flags ? '<div class="rd-att-chips-row">' + flags + '</div>' : '')
                 + '</div><div class="rd-att-actions">' + buttons + '</div></div>'
                 + (hint ? '<div class="rd-att-hint">' + esc(hint) + '</div>' : '');
+        }
+        function missedOutDate(rec, value) {
+            var mm = String(value || '').match(/^(\d{1,2}):(\d{2})/);
+            if (!rec || !mm) return null;
+            var start = new Date(rec.clockIn);
+            var out = new Date(start);
+            out.setHours(Number(mm[1]), Number(mm[2]), 0, 0);
+            if (out <= start) out.setDate(out.getDate() + 1); // left after midnight
+            return out;
+        }
+        function missedPreview(rec) {
+            var box = document.getElementById('rdAttMissedPreview');
+            var input = document.getElementById('rdAttMissedTime');
+            if (!box || !input) return;
+            var out = missedOutDate(rec, input.value);
+            if (!out) { box.textContent = ''; return; }
+            var mins = Math.round((out - new Date(rec.clockIn)) / 60000);
+            if (out > new Date() || mins > 24 * 60) { box.textContent = 'That time is in the future or more than 24 hours after you clocked in.'; return; }
+            box.textContent = 'Shift: ' + clock(rec.clockIn) + ' to ' + out.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' · ' + dur(mins);
+        }
+        function renderMissed(el, m, rec) {
+            state.missedId = String(rec.id || '');
+            var start = new Date(rec.clockIn);
+            var dayText = start.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+            var sched = m.d.schedule(m.d.businessDate(rec, '') || m.todayISO)[m.user] || null;
+            var prev = document.getElementById('rdAttMissedTime');
+            var value = prev && state.missedFor === state.missedId ? prev.value : (sched && sched.endTime ? String(sched.endTime).slice(0, 5) : '');
+            state.missedFor = state.missedId;
+            el.innerHTML = '<div class="rd-att-today-main"><div>'
+                + '<div class="rd-att-muted">Missed clock-out</div>'
+                + '<div class="rd-att-head">You’re still clocked in from ' + esc(dayText) + ' at ' + esc(clock(rec.clockIn)) + '</div>'
+                + '<div class="rd-att-muted">That shift was never clocked out. Enter the time you left so you can clock in today. Your manager will see it marked as a missed clock-out.</div>'
+                + '<div class="rd-att-missed"><label for="rdAttMissedTime">I left at</label><input type="time" id="rdAttMissedTime" value="' + esc(value) + '"><span id="rdAttMissedPreview" class="rd-att-muted"></span></div>'
+                + '</div><div class="rd-att-actions"><button type="button" class="rd-att-btn is-primary" data-rd-btn="skip" data-att-missed="' + esc(state.missedId) + '"' + (state.busy ? ' disabled' : '') + '><i class="fas fa-check" aria-hidden="true"></i> Save clock-out</button></div></div>';
+            missedPreview(rec);
+        }
+        function findMissedRecord(id) {
+            var d = D();
+            return d ? (d.records() || []).find(function (r) { return String(r.id || '') === String(id || ''); }) || null : null;
         }
         function renderWeek(m) {
             var el = document.getElementById('rdAttMeWeek');
@@ -137222,6 +137331,15 @@ console.log('? Global functions exported to window object');
                 try { document.getElementById('attendanceManagerSection').scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (_) {}
                 return;
             }
+            var mi = t.closest('[data-att-missed]');
+            if (mi && mi.closest('#rdAttMe')) {
+                var recId = mi.getAttribute('data-att-missed');
+                var input = document.getElementById('rdAttMissedTime');
+                var out = missedOutDate(findMissedRecord(recId), input && input.value);
+                if (!out) { notify('Enter the time you left.', 'warning'); if (input) input.focus(); return; }
+                runAction(mi, function () { return window.attendanceFixMissedClockOut && window.attendanceFixMissedClockOut(recId, out.toISOString()); });
+                return;
+            }
             var act = t.closest('[data-att-act]');
             if (act && act.closest('#rdAttMe')) {
                 var a = act.getAttribute('data-att-act');
@@ -137239,6 +137357,9 @@ console.log('? Global functions exported to window object');
             if (ed) { if (typeof window.startEditPtoRequest === 'function') window.startEditPtoRequest(ed.getAttribute('data-att-edit')); render(); return; }
             var cn = t.closest('[data-att-cancel]');
             if (cn) { if (typeof window.cancelPtoRequest === 'function') window.cancelPtoRequest(cn.getAttribute('data-att-cancel')); return; }
+        });
+        document.addEventListener('input', function (e) {
+            if (e.target && e.target.id === 'rdAttMissedTime') missedPreview(findMissedRecord(state.missedId));
         });
         document.addEventListener('change', function (e) {
             var id = e.target && e.target.id;
@@ -137279,6 +137400,9 @@ console.log('? Global functions exported to window object');
                 '.rd-att-today-main{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}',
                 '.rd-att-actions{display:flex;gap:8px;flex-wrap:wrap}',
                 '.rd-att-hint{margin-top:10px;font-size:12px;color:var(--text-secondary,#475569)}',
+                '.rd-att-missed{margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:14px;font-weight:600;color:var(--text-primary,#0F172A)}',
+                '.rd-att-missed label{display:inline;margin:0;font-size:14px;font-weight:600}',
+                '.rd-att-missed input{width:150px !important;max-width:150px;flex:0 0 auto;margin:0;height:40px;padding:0 10px;border-radius:10px;border:1px solid #CBD5E1;font-size:15px;background:var(--card-bg,#fff);color:var(--text-primary,#0F172A)}',
                 '.rd-att-btn{height:40px;padding:0 16px;border-radius:10px;border:1px solid #CBD5E1;background:var(--card-bg,#fff);color:var(--text-primary,#0F172A);font-size:14px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:8px}',
                 '.rd-att-btn:hover{background:#F1F5F9}',
                 '.rd-att-btn.is-primary{background:#0F5E75;border-color:#0F5E75;color:#fff}',
