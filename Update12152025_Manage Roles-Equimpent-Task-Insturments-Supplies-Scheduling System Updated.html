@@ -328,7 +328,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261130-trial-access-v221';
+                const buildVersion = '20261130-fixes-v222';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -20110,9 +20110,20 @@
 
         // Helper function to get current user ID
         function getCurrentUserId() {
-            // This should return the ID of the currently logged-in user
-            // You'll need to implement this based on your authentication system
-            return 1; // Default admin user for now
+            // The signed-in person's database ID, or null if it isn't known yet.
+            const toId = (value) => {
+                const n = parseInt(String(value ?? '').trim(), 10);
+                return Number.isInteger(n) && n > 0 ? n : null;
+            };
+            try {
+                const fromSession = toId(window.currentDbUserId);
+                if (fromSession) return fromSession;
+                const current = JSON.parse(localStorage.getItem('currentUser') || 'null') || {};
+                return toId(current.dbId ?? current.DbId ?? current.id ?? current.Id)
+                    || toId(localStorage.getItem('currentDbUserId'));
+            } catch (_) {
+                return null;
+            }
         }
 
         function isComplianceApiConfigured() {
@@ -22013,6 +22024,7 @@
 
             try {
                 let types = [];
+                let serverAnswered = false;
 
                 // Try to load from API first
                 if (typeof API_BASE_URL !== 'undefined' && API_BASE_URL) {
@@ -22021,20 +22033,24 @@
                         if (response.ok) {
                             const rawTypes = await response.json();
                             types = Array.isArray(rawTypes) ? rawTypes : [];
+                            serverAnswered = true;
                         }
                     } catch (apiError) {
                         console.log('API not available for compliance types, using localStorage');
                     }
                 }
 
+                // A new office's list is what the server says, even when empty: no built-in types.
+                const officeStartsBlank = (typeof window.rdOfficeStartsBlank === 'function' && window.rdOfficeStartsBlank());
+
                 // If no API data, load from localStorage
-                if (types.length === 0) {
+                if (types.length === 0 && !(serverAnswered && officeStartsBlank)) {
                     const storedTypes = localStorage.getItem('complianceTypes') || '[]';
                     types = JSON.parse(storedTypes);
                 }
 
-                // If still no types, use default types in-memory
-                if (types.length === 0) {
+                // If still no types, use default types in-memory (not for new offices)
+                if (types.length === 0 && !officeStartsBlank) {
                     types = [
                         { id: 1, name: 'CPR Certification' },
                         { id: 2, name: 'BLS Certification' },
@@ -72485,7 +72501,16 @@ window.initializeCalendar = initializeCalendar;
                 const selectedEquipment = selected.equipment || '';
 
                 const fillEquipmentOptions = () => {
-                    const equipment = (typeof loadEquipment === 'function' ? loadEquipment() : []) || [];
+                    // Dental and office equipment are kept apart; a request can be about either.
+                    const readEquipment = (key) => {
+                        try {
+                            const list = JSON.parse(localStorage.getItem(key) || '[]');
+                            return Array.isArray(list) ? list.filter((item) => item && item.isActive !== false) : [];
+                        } catch (_) {
+                            return [];
+                        }
+                    };
+                    const equipment = [...readEquipment('equipment'), ...readEquipment('officeEquipment')];
                     const equipmentNames = [...new Set(equipment.map(item => item.equipmentName || item.name || item.Name).filter(Boolean))].sort();
                     const options = [...equipmentNames];
                     if (selectedEquipment && !options.includes(selectedEquipment)) options.unshift(selectedEquipment);
@@ -80025,7 +80050,7 @@ window.addEventListener('load', function() {
             ];
 
             const compliances = Array.isArray(window.compliancesData) ? window.compliancesData : [];
-            const fallbackTypes = [
+            const fallbackTypes = (typeof window.rdOfficeStartsBlank === 'function' && window.rdOfficeStartsBlank()) ? [] : [
                 { id: 1, name: 'CPR Certification' },
                 { id: 2, name: 'BLS Certification' },
                 { id: 3, name: 'HIPAA Training' },
@@ -80358,7 +80383,7 @@ window.addEventListener('load', function() {
                         typeRecords = (Array.isArray(rawTypes) ? rawTypes : []).map(normalizeComplianceTypeRecord).filter(Boolean);
                     }
                 }
-                if (!typeRecords.length) {
+                if (!typeRecords.length && !(typeof window.rdOfficeStartsBlank === 'function' && window.rdOfficeStartsBlank())) {
                     typeRecords = [
                         { id: 1, name: 'CPR Certification' },
                         { id: 2, name: 'BLS Certification' },
@@ -81259,6 +81284,12 @@ window.addEventListener('load', function() {
                     }));
                     localStorage.setItem('roles', JSON.stringify(localRoles));
                     console.log('? Synced', localRoles.length, 'roles from API');
+                    if (typeof populateRoleDropdowns === 'function') {
+                        populateRoleDropdowns();
+                    }
+                } else if (Array.isArray(apiRoles) && (typeof window.rdOfficeStartsBlank === 'function' && window.rdOfficeStartsBlank())) {
+                    // A new office has no roles yet: drop any older copy kept in this browser.
+                    localStorage.setItem('roles', '[]');
                     if (typeof populateRoleDropdowns === 'function') {
                         populateRoleDropdowns();
                     }

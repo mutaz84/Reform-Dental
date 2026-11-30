@@ -168,6 +168,14 @@ module.exports = async function (context, req) {
     try {
         const { getRequestUserId } = require('../shared/tenant');
         const callerUserId = getRequestUserId(req);
+        if (callerUserId) {
+            // Signed in: every action works as this person, whatever user ID the request names.
+            req.query = { ...(req.query || {}), userId: String(callerUserId) };
+            if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+                req.body = { ...req.body, userId: callerUserId };
+                if (req.method === 'POST') req.body.senderId = callerUserId;
+            }
+        }
         const pool = await sql.connect(getConfig());
         const method = req.method;
         const action = req.query.action || '';
@@ -470,6 +478,17 @@ module.exports = async function (context, req) {
             if (!Number.isInteger(senderId) || !Number.isInteger(receiverId) || (!message && !attachments.length)) {
                 context.res = { status: 400, headers, body: { error: 'senderId, receiverId, and message or attachments required' } };
                 return;
+            }
+
+            // Messages only go to people in the sender's office (same rule as the contacts list).
+            if (callerUserId) {
+                const scope = await peopleScope(pool, req);
+                const allowed = await scope.bind(pool.request().input('rid', sql.Int, receiverId)).query(`
+                    SELECT 1 AS Ok FROM Users WHERE Id = @rid AND ${scope.where('Users')}`);
+                if (!(allowed.recordset && allowed.recordset.length)) {
+                    context.res = { status: 403, headers, body: { error: 'You can only message people in your office.' } };
+                    return;
+                }
             }
 
             const messageToStore = message || '[Attachment]';

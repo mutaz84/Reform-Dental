@@ -87,6 +87,7 @@ function scopeMatches(text, inputs, row) {
 function rowFilter(text, inputs) {
     return (row) => {
         if (/\bId\s*=\s*@id\b/.test(text) && row.Id !== Number(inputs.id)) return false;
+        if (/\bId\s*=\s*@rid\b/.test(text) && row.Id !== Number(inputs.rid)) return false;
         if (/\bId\s*<>\s*@me\b/.test(text) && row.Id === Number(inputs.me)) return false;
         if (/IsActive = 1/.test(text) && !row.IsActive) return false;
         if (/CategoryType = @categoryType/.test(text) && row.CategoryType !== inputs.categoryType) return false;
@@ -193,6 +194,19 @@ const fakePool = { connected: true, request: () => new FakeRequest() };
 db.getPool = async () => fakePool;
 sql.connect = async () => fakePool;
 
+// Team chat writes its messages with tagged queries (sql.query`...${value}...`).
+let chatCalls;
+sql.query = async (strings, ...values) => {
+    const text = strings.join('?').replace(/\s+/g, ' ').trim();
+    chatCalls.push({ text, values });
+    if (text.startsWith('INSERT INTO ChatMessages')) {
+        return { recordset: [{ Id: 500, SenderId: values[0], ReceiverId: values[1], Message: values[2], IsRead: 0 }], rowsAffected: [1] };
+    }
+    if (text.startsWith('SELECT COUNT(*) AS UnreadCount')) return { recordset: [{ UnreadCount: 0 }], rowsAffected: [1] };
+    if (text.startsWith('DELETE FROM ChatMessages')) return { recordset: [], rowsAffected: [1] };
+    return { recordset: [], rowsAffected: [1] };
+};
+
 // Load handlers only after the fake pool is in place.
 const office = require('../shared/office');
 const categories = require('../categories');
@@ -226,6 +240,7 @@ const names = (res) => (res.body || []).map((r) => r.Name || r.RoleName).sort();
 test.beforeEach(() => {
     state = freshState();
     queries = [];
+    chatCalls = [];
     office._resetCache();
 });
 
@@ -418,4 +433,48 @@ test('team chat: without the clinic link tables, the office tag alone decides', 
     state.clinicLinkTables = false;
     const res = await call(chat, PEOPLE.newOwner, { query: { action: 'users' } });
     assert.deepEqual(res.body.map((u) => u.Id), []);
+});
+
+test('team chat: every action works as the signed-in person, whatever user ID is sent', async () => {
+    const me = PEOPLE.newOwner.Id;
+    const someoneElse = String(PEOPLE.admin.Id);
+
+    await call(chat, PEOPLE.newOwner, { query: { action: 'unreadCount', userId: someoneElse } });
+    await call(chat, PEOPLE.newOwner, { method: 'PUT', query: { action: 'markRead' }, body: { userId: someoneElse, otherUserId: PEOPLE.newStaff.Id } });
+    await call(chat, PEOPLE.newOwner, { method: 'PUT', query: { action: 'status' }, body: { userId: someoneElse, isOnline: true } });
+    await call(chat, PEOPLE.newOwner, { method: 'DELETE', params: { id: '42' }, query: { userId: someoneElse } });
+
+    assert.equal(chatCalls.length, 4);
+    assert.deepEqual(chatCalls[0].values.map(Number), [me], 'unread count is for the signed-in person');
+    assert.deepEqual(chatCalls[1].values, [PEOPLE.newStaff.Id, me], 'marks read only messages sent to the signed-in person');
+    assert.deepEqual(chatCalls[2].values, [1, me], 'online status is the signed-in person\'s');
+    assert.deepEqual(chatCalls[3].values, [42, me], 'only deletes the signed-in person\'s own message');
+});
+
+test('team chat: messages go out as the signed-in person, only to people in the same office', async () => {
+    const send = (person, receiverId, senderId) => call(chat, person, {
+        method: 'POST',
+        body: { senderId, receiverId, message: 'QA-TEST hello' }
+    });
+
+    // Same office (staff linked through the office's clinic): sent, as the signed-in person.
+    let res = await send(PEOPLE.newOwner, PEOPLE.newStaff.Id, PEOPLE.admin.Id);
+    assert.equal(res.status, 201);
+    assert.equal(res.body.SenderId, PEOPLE.newOwner.Id);
+    assert.equal(res.body.ReceiverId, PEOPLE.newStaff.Id);
+
+    // Another office, or the house: refused, nothing written.
+    chatCalls = [];
+    res = await send(PEOPLE.newOwner, PEOPLE.otherOwner.Id);
+    assert.equal(res.status, 403);
+    res = await send(PEOPLE.newOwner, PEOPLE.houseStaff.Id);
+    assert.equal(res.status, 403);
+    res = await send(PEOPLE.houseStaff, PEOPLE.newStaff.Id);
+    assert.equal(res.status, 403);
+    assert.equal(chatCalls.length, 0);
+
+    // The house can still message its own people.
+    res = await send(PEOPLE.houseStaff, PEOPLE.admin.Id);
+    assert.equal(res.status, 201);
+    assert.equal(res.body.SenderId, PEOPLE.houseStaff.Id);
 });
