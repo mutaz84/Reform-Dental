@@ -64,6 +64,8 @@ class ChatRequest(BaseModel):
     message: str
     context: Optional[AppContext] = None
     history: Optional[list[ChatMessage]] = []
+    # "quick_chart": the app asks which data to chart and gets back a small JSON answer.
+    mode: Optional[str] = None
 
 class ActionCommand(BaseModel):
     """An action for the frontend to execute."""
@@ -408,6 +410,28 @@ def describe_actions(actions):
     return "Done."
 
 
+QUICK_CHART_SYSTEM_PROMPT = (
+    "You turn a question about a dental practice into one chart. "
+    "The user message has the rules, the data fields and the question. "
+    "Reply with a single JSON object exactly as the rules say, and nothing else."
+)
+
+
+def run_quick_chart(request: "ChatRequest") -> "ChatResponse":
+    """Fast path for quick charts: no tools, no history, JSON only. The app does all the counting."""
+    response = client.chat.completions.create(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": QUICK_CHART_SYSTEM_PROMPT},
+            {"role": "user", "content": request.message},
+        ],
+        response_format={"type": "json_object"},
+        temperature=0,
+        max_tokens=400,
+    )
+    return ChatResponse(reply=response.choices[0].message.content or "{}", actions=[], suggestions=[])
+
+
 # Shared secret from the app's Azure API (api/ai-proxy). When DENTABRAIN_SHARED_SECRET is set here,
 # only requests carrying the same value in X-DentaBrain-Key are answered.
 SHARED_SECRET = os.getenv("DENTABRAIN_SHARED_SECRET", "").strip()
@@ -420,6 +444,12 @@ async def chat(request: ChatRequest, x_dentabrain_key: Optional[str] = Header(de
     """Process a user message and return AI response + actions."""
     if not os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY") == "sk-your-key-here":
         raise HTTPException(status_code=500, detail="OpenAI API key not configured. Set OPENAI_API_KEY in .env")
+
+    if request.mode == "quick_chart":
+        try:
+            return run_quick_chart(request)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"AI error: {str(e)}")
 
     # Build messages array
     messages = [{"role": "system", "content": build_system_prompt(request.context)}]
