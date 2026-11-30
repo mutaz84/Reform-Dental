@@ -58,6 +58,11 @@ function runQuery(text, inputs) {
         return rs(u ? [{ SubscriptionId: u.SubscriptionId }] : []);
     }
 
+    // shared/access.js: the new office is on a trial that ends in 10 days
+    if (q.startsWith('SELECT TOP 1 * FROM dbo.Subscriptions WHERE Id = @sid')) {
+        return rs(inputs.sid === 5 ? [{ Id: 5, Status: 'active', TrialEndsAt: new Date(Date.now() + 9.5 * 24 * 3600 * 1000) }] : [{ Id: inputs.sid, Status: 'active', TrialEndsAt: null }]);
+    }
+
     // login user lookup
     if (q.includes('FROM Users WHERE Username = @username AND IsActive = 1')) {
         const u = users.find((x) => x.Username === inputs.username);
@@ -81,12 +86,13 @@ sql.Transaction = class { async begin() {} async commit() {} async rollback() {}
 sql.Request = FakeRequest;
 
 const office = require('../shared/office');
+const access = require('../shared/access');
 const signup = require('../signup');
 const login = require('../login');
 
 const ctx = () => ({ res: null, log: Object.assign(() => {}, { warn() {}, error() {}, info() {} }) });
 
-test.beforeEach(() => { reset(); office._resetCache(); });
+test.beforeEach(() => { reset(); office._resetCache(); access.clearAccessCache(); });
 
 test('sign-up tags the new owner and clinic with the new office', async () => {
     const context = ctx();
@@ -134,10 +140,13 @@ test('login says which office signed in', async () => {
     assert.equal(context.res.status, 200, JSON.stringify(context.res.body));
     assert.equal(context.res.body.user.officeKey, 'office-5');
     assert.equal(context.res.body.user.officeIsHouse, false);
+    assert.equal(context.res.body.user.officeAccess.state, 'trial');
+    assert.equal(context.res.body.user.officeAccess.daysLeft, 10);
 
     context = ctx();
     await login(context, { method: 'POST', headers: {}, body: { username: 'admin', password: 'QA-TEST-pass-1' } });
     assert.equal(context.res.status, 200);
     assert.equal(context.res.body.user.officeKey, 'house');
     assert.equal(context.res.body.user.officeIsHouse, true);
+    assert.equal(context.res.body.user.officeAccess.state, 'full');
 });

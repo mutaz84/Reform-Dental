@@ -1,6 +1,7 @@
 const sql = require('mssql');
 const { issueToken, verifyPassword, hashPassword, withAuth } = require('../shared/auth');
 const { officeContextForUser } = require('../shared/office');
+const { officeAccessForUser } = require('../shared/access');
 
 function getConfig() {
     const connStr = process.env.SQL_CONNECTION_STRING;
@@ -245,8 +246,11 @@ module.exports = async function (context, req) {
         // Which office this person belongs to. The app clears data saved in the browser
         // when a different office signs in on the same computer.
         let office = { key: 'house', isHouse: true };
+        let officeAccess = { state: 'full' };
         try {
             office = await officeContextForUser(pool, user.Id);
+            // Free trial / read-only / locked (see shared/access.js); the app shows a note.
+            officeAccess = await officeAccessForUser(pool, user.Id);
         } catch (officeError) {
             context.log.warn('Office lookup failed:', officeError.message);
         }
@@ -271,7 +275,8 @@ module.exports = async function (context, req) {
                     clinics,
                     officeLocation,
                     officeKey: office.key,
-                    officeIsHouse: office.isHouse
+                    officeIsHouse: office.isHouse,
+                    officeAccess
                 }
             }
         };
