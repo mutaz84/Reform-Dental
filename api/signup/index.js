@@ -191,10 +191,21 @@ module.exports = async function (context, req) {
                 .query('INSERT INTO SubscriptionClinics (SubscriptionId, ClinicId) VALUES (@subId, @clinicId)');
         } catch (covErr) { context.log.warn('SubscriptionClinics link failed (non-fatal):', covErr.message); }
 
+        // 6) Mark the owner and the clinic as part of this new office, so every list
+        //    (categories, roles, settings, team chat...) starts empty for them.
+        if (hasColumn(userColumns, 'SubscriptionId')) {
+            await tReq().input('subId', sql.Int, subscriptionId).input('userId', sql.Int, userId)
+                .query('UPDATE Users SET SubscriptionId = @subId WHERE Id = @userId');
+        }
+        if (hasColumn(clinicColumns, 'SubscriptionId')) {
+            await tReq().input('subId', sql.Int, subscriptionId).input('clinicId', sql.Int, clinicId)
+                .query('UPDATE Clinics SET SubscriptionId = @subId WHERE Id = @clinicId');
+        }
+
         await transaction.commit();
         transaction = null;
 
-        // 6) Audit (outside the txn — non-critical history)
+        // 7) Audit (outside the txn — non-critical history)
         await logEvent(pool, subscriptionId, 'requested', actorUserId || userId, { planId, source: actorUserId ? 'admin' : 'public' });
         if (status === 'active') {
             await logEvent(pool, subscriptionId, 'approved', actorUserId || userId, { auto: true, trial: !!trialEndsAt });

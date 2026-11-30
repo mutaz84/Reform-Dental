@@ -1,48 +1,8 @@
-const sql = require('mssql');
+const { sql, getPool } = require('../shared/database');
+const { listScope } = require('../shared/office');
 
-function getConfig() {
-    const connStr = process.env.SQL_CONNECTION_STRING;
-    if (connStr) {
-        const serverMatch = connStr.match(/Server=(?:tcp:)?([^,;]+)/i);
-        const dbMatch = connStr.match(/Initial Catalog=([^;]+)/i) || connStr.match(/Database=([^;]+)/i);
-        const userMatch = connStr.match(/User ID=([^;]+)/i);
-        const passMatch = connStr.match(/Password=([^;]+)/i);
-
-        return {
-            server: serverMatch ? serverMatch[1] : '',
-            database: dbMatch ? dbMatch[1] : '',
-            user: userMatch ? userMatch[1] : '',
-            password: passMatch ? passMatch[1] : '',
-            options: { encrypt: true, trustServerCertificate: false }
-        };
-    }
-
-    return {
-        server: process.env.SQL_SERVER || '',
-        database: process.env.SQL_DATABASE || '',
-        user: process.env.SQL_USER || '',
-        password: process.env.SQL_PASSWORD || '',
-        options: { encrypt: true, trustServerCertificate: false }
-    };
-}
-
-const DEFAULT_TYPES = [
-    { Id: 1, Name: 'CPR Certification', SortOrder: 1 },
-    { Id: 2, Name: 'BLS Certification', SortOrder: 2 },
-    { Id: 3, Name: 'HIPAA Training', SortOrder: 3 },
-    { Id: 4, Name: 'OSHA Training', SortOrder: 4 },
-    { Id: 5, Name: 'Infection Control', SortOrder: 5 },
-    { Id: 6, Name: 'DEA License', SortOrder: 6 },
-    { Id: 7, Name: 'State Dental License', SortOrder: 7 },
-    { Id: 8, Name: 'Malpractice Insurance', SortOrder: 8 },
-    { Id: 9, Name: 'Business License', SortOrder: 9 },
-    { Id: 10, Name: 'Fire Safety Inspection', SortOrder: 10 },
-    { Id: 11, Name: 'X-Ray Machine Registration', SortOrder: 11 },
-    { Id: 12, Name: 'Waste Disposal License', SortOrder: 12 },
-    { Id: 13, Name: 'Water Quality Test', SortOrder: 13 },
-    { Id: 14, Name: 'HVAC Maintenance', SortOrder: 14 }
-];
-
+// Compliance types belong to one office: each office sees and edits only its own
+// (see shared/office.js). A new office starts with none.
 async function getTableColumns(pool, tableName) {
     const result = await pool.request()
         .input('tableName', sql.NVarChar(128), tableName)
@@ -87,16 +47,21 @@ module.exports = async function (context, req) {
 
     let pool;
     try {
-        pool = await sql.connect(getConfig());
+        pool = await getPool();
 
         const typeColumns = await getTableColumns(pool, 'ComplianceTypes');
         const hasTypesTable = typeColumns.size > 0;
 
         const id = req.params.id ? Number.parseInt(req.params.id, 10) : null;
+        const scope = hasTypesTable ? await listScope(pool, req, 'ComplianceTypes') : null;
+        if (scope && req.method !== 'GET' && !scope.canWrite) {
+            context.res = { status: 403, headers, body: { error: 'Your account is not linked to an office yet.' } };
+            return;
+        }
 
         if (req.method === 'GET') {
             if (!hasTypesTable) {
-                context.res = { status: 200, headers, body: DEFAULT_TYPES.map(normalizeTypeRecord) };
+                context.res = { status: 200, headers, body: [] };
                 return;
             }
 
@@ -104,9 +69,9 @@ module.exports = async function (context, req) {
             const whereActive = hasIsActive ? ' AND IsActive = 1' : '';
 
             if (id) {
-                const result = await pool.request()
-                    .input('id', sql.Int, id)
-                    .query(`SELECT * FROM ComplianceTypes WHERE Id = @id${whereActive}`);
+                const result = await scope.bind(pool.request()
+                    .input('id', sql.Int, id))
+                    .query(`SELECT * FROM ComplianceTypes WHERE Id = @id${whereActive} AND ${scope.where()}`);
 
                 context.res = {
                     status: result.recordset.length ? 200 : 404,
@@ -116,8 +81,8 @@ module.exports = async function (context, req) {
                 return;
             }
 
-            const result = await pool.request()
-                .query(`SELECT * FROM ComplianceTypes ${hasIsActive ? 'WHERE IsActive = 1' : ''} ORDER BY ${hasColumn(typeColumns, 'SortOrder') ? 'SortOrder, ' : ''}Name`);
+            const result = await scope.bind(pool.request())
+                .query(`SELECT * FROM ComplianceTypes WHERE ${hasIsActive ? 'IsActive = 1 AND ' : ''}${scope.where()} ORDER BY ${hasColumn(typeColumns, 'SortOrder') ? 'SortOrder, ' : ''}Name`);
             context.res = { status: 200, headers, body: (result.recordset || []).map(normalizeTypeRecord) };
             return;
         }
@@ -145,6 +110,11 @@ module.exports = async function (context, req) {
             if (hasColumn(typeColumns, 'SortOrder')) {
                 insertColumns.push('SortOrder');
                 insertValues.push('@sortOrder');
+            }
+            if (scope.enabled) {
+                request.input('subscriptionId', sql.Int, scope.insertValue());
+                insertColumns.push('SubscriptionId');
+                insertValues.push('@subscriptionId');
             }
 
             const result = await request.query(`
@@ -183,7 +153,11 @@ VALUES (${insertValues.join(', ')})`);
                 updates.push('ModifiedDate=SYSUTCDATETIME()');
             }
 
-            await request.query(`UPDATE ComplianceTypes SET ${updates.join(', ')} WHERE Id=@id`);
+            const updated = await scope.bind(request).query(`UPDATE ComplianceTypes SET ${updates.join(', ')} WHERE Id=@id AND ${scope.where()}`);
+            if (!updated.rowsAffected[0]) {
+                context.res = { status: 404, headers, body: { error: 'Compliance type not found' } };
+                return;
+            }
 
             context.res = { status: 200, headers, body: { message: 'Compliance type updated' } };
             return;
@@ -195,15 +169,20 @@ VALUES (${insertValues.join(', ')})`);
                 return;
             }
 
-            const request = pool.request().input('id', sql.Int, id);
+            const request = scope.bind(pool.request().input('id', sql.Int, id));
+            let removed;
             if (hasColumn(typeColumns, 'IsActive')) {
                 const setParts = ['IsActive = 0'];
                 if (hasColumn(typeColumns, 'ModifiedDate')) {
                     setParts.push('ModifiedDate = SYSUTCDATETIME()');
                 }
-                await request.query(`UPDATE ComplianceTypes SET ${setParts.join(', ')} WHERE Id = @id`);
+                removed = await request.query(`UPDATE ComplianceTypes SET ${setParts.join(', ')} WHERE Id = @id AND ${scope.where()}`);
             } else {
-                await request.query('DELETE FROM ComplianceTypes WHERE Id = @id');
+                removed = await request.query(`DELETE FROM ComplianceTypes WHERE Id = @id AND ${scope.where()}`);
+            }
+            if (!removed.rowsAffected[0]) {
+                context.res = { status: 404, headers, body: { error: 'Compliance type not found' } };
+                return;
             }
 
             context.res = { status: 200, headers, body: { message: 'Compliance type deleted' } };
@@ -214,10 +193,6 @@ VALUES (${insertValues.join(', ')})`);
     } catch (err) {
         context.log.error('Compliance type API error:', err);
         context.res = { status: 500, headers, body: { error: err.message } };
-    } finally {
-        if (pool) {
-            try { await pool.close(); } catch (_) {}
-        }
     }
 };
 
