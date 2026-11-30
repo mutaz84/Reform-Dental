@@ -25,6 +25,7 @@ const CATALOG = {
     utilities: ['view', 'create', 'edit', 'delete'],
     teams: ['view', 'create', 'edit', 'delete'],
     calendar: ['manage_layouts', 'move_events'],
+    insights: ['chat'],
     reports: ['view', 'export'],
     system: ['reset_data', 'manage_settings']
 };
@@ -41,7 +42,8 @@ const OVERRIDES = {
         password_manager: { edit: 'full', export: 'full' },
         reports: { view: 'full', export: 'full' },
         supplies: { create: 'full' },
-        calendar: { manage_layouts: 'hidden', move_events: 'full' }
+        calendar: { manage_layouts: 'hidden', move_events: 'full' },
+        insights: { chat: 'full' }
     },
     user: {
         instruments: { view: 'readonly' },
