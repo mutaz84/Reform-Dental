@@ -280,14 +280,31 @@
 
     async function loadPlans() {
         const grid = document.getElementById('plansGrid');
-        try {
+        const note = (html, color) => { grid.innerHTML = `<div style="grid-column: 1 / -1; padding: 1.5rem; text-align: center; color: ${color || '#94a3b8'};">${html}</div>`; };
+        // The database pauses when nobody has used it for a while; the first request wakes it
+        // (up to about a minute). Say so instead of looking stuck, and try once more on our own.
+        const slow = setTimeout(() => note('<i class="fas fa-spinner fa-spin"></i> Waking up the server. This can take up to a minute the first time…'), 4000);
+        const fetchPlans = async () => {
             const res = await fetch('/api/subscription-plans', { cache: 'no-store' });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
+            if (!res.ok) { const e = new Error('HTTP ' + res.status); e.status = res.status; throw e; }
+            return res.json();
+        };
+        try {
+            let data;
+            try {
+                data = await fetchPlans();
+            } catch (firstErr) {
+                if (firstErr.status && firstErr.status < 500) throw firstErr;
+                note('<i class="fas fa-spinner fa-spin"></i> Still waking up the server, trying again…');
+                await new Promise((r) => setTimeout(r, 3000));
+                data = await fetchPlans();
+            }
             plansCache = (Array.isArray(data) ? data : []).filter((p) => p && (p.IsActive === true || p.IsActive === 1));
         } catch (err) {
-            grid.innerHTML = `<div style="grid-column: 1 / -1; padding: 1.5rem; text-align: center; color: #fca5a5;"><i class="fas fa-exclamation-triangle"></i> Could not load plans (${escHtml(err.message)}). Please try again later.</div>`;
+            note(`<i class="fas fa-exclamation-triangle"></i> Could not load plans (${escHtml(err.message)}). <a href="#" onclick="loadPlans(); return false;" style="color:#c4b5fd;font-weight:600;">Try again</a>`, '#fca5a5');
             return;
+        } finally {
+            clearTimeout(slow);
         }
         if (plansCache.length === 0) {
             grid.innerHTML = '<div style="grid-column: 1 / -1; padding: 1.5rem; text-align: center; color: #cbd5e1;">No plans are available right now. Please check back soon.</div>';
