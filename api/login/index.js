@@ -1,5 +1,6 @@
 const sql = require('mssql');
 const { issueToken, verifyPassword, hashPassword, withAuth } = require('../shared/auth');
+const { officeContextForUser } = require('../shared/office');
 
 function getConfig() {
     const connStr = process.env.SQL_CONNECTION_STRING;
@@ -241,6 +242,15 @@ module.exports = async function (context, req) {
             context.log.warn('Login session tracking write failed:', sessionError.message);
         }
 
+        // Which office this person belongs to. The app clears data saved in the browser
+        // when a different office signs in on the same computer.
+        let office = { key: 'house', isHouse: true };
+        try {
+            office = await officeContextForUser(pool, user.Id);
+        } catch (officeError) {
+            context.log.warn('Office lookup failed:', officeError.message);
+        }
+
         const session = issueToken(user);
         context.res = {
             status: 200,
@@ -259,7 +269,9 @@ module.exports = async function (context, req) {
                     Permissions: permissionsPayload,
                     clinicIds,
                     clinics,
-                    officeLocation
+                    officeLocation,
+                    officeKey: office.key,
+                    officeIsHouse: office.isHouse
                 }
             }
         };

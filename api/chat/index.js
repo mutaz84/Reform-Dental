@@ -1,4 +1,5 @@
 const sql = require('mssql');
+const { peopleScope } = require('../shared/office');
 
 function getConfig() {
     const connStr = process.env.SQL_CONNECTION_STRING;
@@ -381,12 +382,14 @@ module.exports = async function (context, req) {
             
             // Get all users for starting new conversation
             if (action === 'users') {
-                const userId = req.query.userId;
-                const result = await sql.query`
+                // Only people in the same office can be chatted with (see shared/office.js).
+                const userId = callerUserId || toInt(req.query.userId) || 0;
+                const scope = await peopleScope(pool, req);
+                const result = await scope.bind(pool.request().input('me', sql.Int, userId)).query(`
                     SELECT Id, FirstName, LastName, Role, IsOnline, LastSeen
-                    FROM Users 
-                    WHERE Id != ${userId} AND IsActive = 1
-                    ORDER BY FirstName, LastName`;
+                    FROM Users
+                    WHERE Id <> @me AND IsActive = 1 AND ${scope.where('Users')}
+                    ORDER BY FirstName, LastName`);
                 
                 context.res = { status: 200, headers, body: result.recordset };
                 return;

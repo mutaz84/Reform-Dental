@@ -1,6 +1,7 @@
 const { sql, getPool } = require('../shared/database');
 const { getRequestUserId, isPlatformAdmin, resolveVisibleClinicId } = require('../shared/tenant');
 const permissions = require('../shared/permissions');
+const { officeContext } = require('../shared/office');
 
 const CALENDAR_ID = /^[a-zA-Z0-9_-]{1,80}$/;
 const CALENDAR_PIN_VALUE = /^[a-zA-Z0-9_-]{1,80}:[a-zA-Z0-9_-]{1,80}$/;
@@ -139,7 +140,16 @@ module.exports = async function (context, req) {
         const isPlatformOwner = await isPlatformAdmin(pool, requestUserId);
         const calendarBody = parseRequestBody(req.body);
         const wantsCalendar = req.query?.calendarClinicId !== undefined || calendarBody.calendarLayouts !== undefined || calendarBody.calendarPin !== undefined;
-        const subscriptionId = isPlatformOwner || wantsCalendar ? null : await getSubscriptionIdForUser(pool, requestUserId);
+        // The original (house) office keeps using the shared settings exactly as before. Every other
+        // office reads and saves its own copy (key:subscription:<id>), so a new office starts blank.
+        const office = await officeContext(pool, req);
+        const ownOffice = !office.isHouse;
+        if (ownOffice && office.subscriptionId === -1) {
+            context.res = { status: 403, headers, body: { error: 'Your account is not linked to an office yet.' } };
+            return;
+        }
+        const subscriptionId = ownOffice ? office.subscriptionId
+            : (isPlatformOwner || wantsCalendar ? null : await getSubscriptionIdForUser(pool, requestUserId));
         let calendarKey = null;
         let calendarPinsKey = null;
         if (wantsCalendar) {
@@ -160,7 +170,14 @@ module.exports = async function (context, req) {
             
             // Convert to object format
             const settings = {};
-            result.recordset.forEach(row => {
+            if (ownOffice) {
+                const suffix = `:subscription:${subscriptionId}`;
+                result.recordset.forEach(row => {
+                    const key = String(row.SettingKey || '');
+                    if (PLATFORM_BRANDING_KEYS.has(key)) settings[key] = parseSettingValue(row.SettingValue);
+                    else if (key.endsWith(suffix)) settings[key.slice(0, -suffix.length)] = parseSettingValue(row.SettingValue);
+                });
+            } else result.recordset.forEach(row => {
                 const key = String(row.SettingKey || '');
                 if (!key) return;
                 if (key === 'calendarLayouts' || key.startsWith('calendarLayouts:') || key.startsWith('calendarPins:')) return;
@@ -176,7 +193,7 @@ module.exports = async function (context, req) {
                 settings.calendarPins = pinsRow ? parsePinMap(pinsRow.SettingValue) : {};
             }
 
-            if (subscriptionId) {
+            if (subscriptionId && !ownOffice) {
                 result.recordset.forEach(row => {
                     const key = String(row.SettingKey || '');
                     for (const baseKey of OFFICE_PLAN_KEYS) {
@@ -295,11 +312,18 @@ module.exports = async function (context, req) {
             }
 
             // Persist all additional settings keys to avoid silent drops for new features.
+            // Offices other than the original one save their own copy.
             for (const [key, value] of Object.entries(body)) {
                 if (knownKeys.has(key)) continue;
+                if (key.includes(':subscription:')) continue;
                 const serialized = serializeSettingValue(value);
                 if (serialized === null) continue;
-                await upsertSetting(pool, key, serialized, serialized.length > 3500);
+                const storedKey = ownOffice ? `${key}:subscription:${subscriptionId}` : key;
+                if (storedKey.length > 100) {
+                    context.log.warn(`Setting "${key}" not saved: its name is too long for an office copy.`);
+                    continue;
+                }
+                await upsertSetting(pool, storedKey, serialized, serialized.length > 3500);
             }
             
             context.res = { status: 200, headers, body: { message: 'Settings saved successfully' } };
