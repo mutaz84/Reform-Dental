@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReformDental Control Center</title>
+<style>
+  :root {
+    --brand: #0F5E75; --brand-dark: #0B4A5D; --brand-soft: #E6F1F4;
+    --ink: #0F172A; --muted: #64748B; --line: #E2E8F0; --bg: #F1F5F9; --card: #fff;
+    --ok: #15803D; --ok-soft: #DCFCE7; --warn: #B45309; --warn-soft: #FEF3C7; --bad: #B91C1C; --bad-soft: #FEE2E2; --info: #1D4ED8; --info-soft: #DBEAFE;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  .top { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid var(--line); }
+  .top-in { max-width: 1200px; margin: 0 auto; padding: 0 20px; height: 60px; display: flex; align-items: center; gap: 24px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; white-space: nowrap; }
+  .dot { width: 28px; height: 28px; border-radius: 8px; background: var(--brand); color: #fff; display: grid; place-items: center; font-size: 14px; }
+  nav { display: flex; gap: 4px; }
+  nav button { border: 0; background: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; color: var(--muted); cursor: pointer; }
+  nav button[aria-current="page"] { background: var(--brand-soft); color: var(--brand); }
+  .who { margin-left: auto; display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+  .who a { color: var(--brand); font-weight: 600; text-decoration: none; white-space: nowrap; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 60px; }
+  .banner { border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; background: var(--warn-soft); color: #78350F; border: 1px solid #FDE68A; }
+  .banner.bad { background: var(--bad-soft); color: #7F1D1D; border-color: #FECACA; }
+  .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 22px; margin: 0; }
+  .grow { flex: 1; }
+  .btn { height: 38px; padding: 0 16px; border-radius: 10px; border: 1px solid #CBD5E1; background: #fff; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; }
+  .btn:hover { border-color: var(--brand); }
+  .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .btn.primary:hover { background: var(--brand-dark); }
+  .btn.danger { color: var(--bad); border-color: #FCA5A5; }
+  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 13px; cursor: pointer; color: var(--muted); }
+  .chip b { color: var(--ink); margin-left: 4px; }
+  .chip[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); }
+  .search { height: 38px; width: 260px; max-width: 100%; border: 1px solid #CBD5E1; border-radius: 10px; padding: 0 12px; background: #fff; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 700; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #F8FAFC; }
+  td { padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #F8FAFC; }
+  tbody tr:last-child td { border-bottom: 0; }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .s-draft { background: #F1F5F9; color: #475569; } .s-setting_up { background: var(--info-soft); color: var(--info); }
+  .s-setup_failed, .s-past_due { background: var(--bad-soft); color: var(--bad); } .s-trial { background: var(--warn-soft); color: var(--warn); }
+  .s-active { background: var(--ok-soft); color: var(--ok); } .s-suspended { background: #FFE4E6; color: #9F1239; } .s-cancelled { background: #E2E8F0; color: #334155; }
+  .s-on { background: var(--ok-soft); color: var(--ok); } .s-off { background: #E2E8F0; color: #475569; }
+  .empty { padding: 48px 24px; text-align: center; color: var(--muted); }
+  .empty b { display: block; color: var(--ink); font-size: 16px; margin-bottom: 4px; }
+  a.link { color: var(--brand); font-weight: 600; text-decoration: none; }
+  /* drawer */
+  .scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, .35); z-index: 20; display: none; }
+  .scrim.open { display: block; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 100vw); background: #fff; z-index: 21; box-shadow: -10px 0 30px rgba(15, 23, 42, .12); transform: translateX(100%); transition: transform .18s ease, visibility .18s; display: flex; flex-direction: column; visibility: hidden; }
+  .drawer.open { transform: none; visibility: visible; }
+  .drawer-head { padding: 18px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; gap: 12px; }
+  .drawer-head h2 { margin: 0; font-size: 18px; }
+  .x { margin-left: auto; border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: var(--muted); padding: 4px 8px; border-radius: 8px; }
+  .x:hover { background: var(--bg); }
+  .drawer-body { padding: 18px 20px; overflow: auto; flex: 1; }
+  .drawer-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; gap: 8px; }
+  dl { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; margin: 0 0 18px; }
+  dt { color: var(--muted); } dd { margin: 0; word-break: break-word; }
+  h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 20px 0 8px; }
+  .note { background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 10px; padding: 12px 14px; color: var(--muted); }
+  .timeline { list-style: none; margin: 0; padding: 0; }
+  .timeline li { padding: 8px 0 8px 16px; border-left: 2px solid var(--line); position: relative; }
+  .timeline li::before { content: ""; position: absolute; left: -5px; top: 14px; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
+  /* modal */
+  .modal { position: fixed; inset: 0; z-index: 30; display: none; align-items: flex-start; justify-content: center; padding: 6vh 16px; background: rgba(15, 23, 42, .4); overflow: auto; }
+  .modal.open { display: flex; }
+  .dialog { width: min(640px, 100%); background: #fff; border-radius: 16px; box-shadow: 0 20px 50px rgba(15, 23, 42, .2); }
+  .dialog form { margin: 0; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 16px; }
+  .full { grid-column: 1 / -1; }
+  label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+  .field input, .field select, .field textarea { width: 100%; height: 40px; border: 1px solid #CBD5E1; border-radius: 10px; padding: 0 12px; background: #fff; }
+  .field textarea { height: 80px; padding: 8px 12px; resize: vertical; }
+  .field input:focus, .field select:focus, .field textarea:focus, .search:focus { outline: 2px solid rgba(15, 94, 117, .25); border-color: var(--brand); }
+  .field .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .field .err { color: var(--bad); font-size: 12.5px; margin-top: 4px; display: none; }
+  .field.bad input, .field.bad select, .field.bad textarea { border-color: #F87171; }
+  .field.bad .err { display: block; }
+  .form-error { color: var(--bad); margin-right: auto; align-self: center; }
+  .check { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .check input { width: 18px; height: 18px; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 40; display: none; }
+  .toast.show { display: block; }
+  @media (max-width: 760px) {
+    .top-in { gap: 10px; } .who span { display: none; }
+    .hide-sm { display: none; } .grid { grid-template-columns: 1fr; } dl { grid-template-columns: 1fr; gap: 2px; } dd { margin-bottom: 8px; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <div class="brand"><span class="dot">R</span><span>Control Center</span></div>
+    <nav aria-label="Sections">
+      <button type="button" data-tab="offices" aria-current="page">Offices</button>
+      <button type="button" data-tab="plans">Plans</button>
+    </nav>
+    <div class="who"><span id="whoName"></span><a href="/.auth/logout?post_logout_redirect_uri=/login.html">Sign out</a></div>
+  </div>
+</header>
+
+<main>
+  <div id="banner"></div>
+
+  <section id="tab-offices">
+    <div class="head">
+      <h1>Offices</h1>
+      <div class="grow"></div>
+      <input id="officeSearch" class="search" type="search" placeholder="Search offices, owners, emails" aria-label="Search offices">
+      <button type="button" class="btn primary" id="newOfficeBtn">+ New office</button>
+    </div>
+    <div class="chips" id="statusChips" role="group" aria-label="Filter by status"></div>
+    <div class="card" id="officeList"><div class="empty">Loading…</div></div>
+  </section>
+
+  <section id="tab-plans" hidden>
+    <div class="head">
+      <h1>Plans</h1>
+      <div class="grow"></div>
+      <button type="button" class="btn primary" id="newPlanBtn">+ New plan</button>
+    </div>
+    <p class="sub" style="margin:-6px 0 14px">The plans offices can be on. Card payments for each plan get connected in a later update.</p>
+    <div class="card" id="planList"><div class="empty">Loading…</div></div>
+  </section>
+</main>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawerTitle">
+  <div class="drawer-head"><div><h2 id="drawerTitle"></h2><div id="drawerSub" class="sub"></div></div><button type="button" class="x" data-close-drawer aria-label="Close">×</button></div>
+  <div class="drawer-body" id="drawerBody"></div>
+  <div class="drawer-foot" id="drawerFoot"></div>
+</aside>
+
+<div class="modal" id="officeModal" role="dialog" aria-modal="true" aria-labelledby="officeModalTitle">
+  <div class="dialog">
+    <form id="officeForm" novalidate>
+      <div class="drawer-head"><h2 id="officeModalTitle">New office</h2><button type="button" class="x" data-close-modal aria-label="Close">×</button></div>
+      <div class="drawer-body">
+        <div class="grid">
+          <div class="field full" data-f="name"><label for="f_name">Office name</label><input id="f_name" name="name" autocomplete="off" maxlength="150"><div class="err"></div></div>
+          <div class="field full" data-f="slug"><label for="f_slug">Short name</label><input id="f_slug" name="slug" autocomplete="off" maxlength="30" spellcheck="false"><div class="hint" id="slugHint">Used to name the office’s website and database. Lowercase letters, numbers and dashes.</div><div class="err"></div></div>
+          <div class="field" data-f="ownerFirstName"><label for="f_ownerFirstName">Owner first name</label><input id="f_ownerFirstName" name="ownerFirstName" maxlength="80" autocomplete="off"><div class="err"></div></div>
+          <div class="field" data-f="ownerLastName"><label for="f_ownerLastName">Owner last name</label><input id="f_ownerLastName" name="ownerLastName" maxlength="80" autocomplete="off"><div class="err"></div></div>
+          <div class="field" data-f="ownerEmail"><label for="f_ownerEmail">Owner email</label><input id="f_ownerEmail" name="ownerEmail" type="email" maxlength="254" autocomplete="off"><div class="hint">They’ll sign in with this email.</div><div class="err"></div></div>
+          <div class="field" data-f="ownerPhone"><label for="f_ownerPhone">Owner phone <span class="sub">(optional)</span></label><input id="f_ownerPhone" name="ownerPhone" maxlength="40" autocomplete="off"><div class="err"></div></div>
+          <div class="field" data-f="city"><label for="f_city">City <span class="sub">(optional)</span></label><input id="f_city" name="city" maxlength="80" autocomplete="off"><div class="err"></div></div>
+          <div class="field" data-f="state"><label for="f_state">State <span class="sub">(optional)</span></label><input id="f_state" name="state" maxlength="40" autocomplete="off"><div class="err"></div></div>
+          <div class="field" data-f="planId"><label for="f_planId">Plan</label><select id="f_planId" name="planId"></select><div class="err"></div></div>
+          <div class="field" data-f="trialDays"><label for="f_trialDays">Free trial (days)</label><input id="f_trialDays" name="trialDays" type="number" min="0" max="90" step="1"><div class="err"></div></div>
+          <div class="field full" data-f="notes"><label for="f_notes">Notes <span class="sub">(optional)</span></label><textarea id="f_notes" name="notes" maxlength="2000"></textarea><div class="err"></div></div>
+        </div>
+      </div>
+      <div class="drawer-foot"><span class="form-error" id="officeFormError"></span><button type="button" class="btn" data-close-modal>Cancel</button><button type="submit" class="btn primary" id="officeSave">Save office</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="modal" id="planModal" role="dialog" aria-modal="true" aria-labelledby="planModalTitle">
+  <div class="dialog">
+    <form id="planForm" novalidate>
+      <div class="drawer-head"><h2 id="planModalTitle">New plan</h2><button type="button" class="x" data-close-modal aria-label="Close">×</button></div>
+      <div class="drawer-body">
+        <div class="grid">
+          <div class="field full" data-f="name"><label for="p_name">Plan name</label><input id="p_name" name="name" maxlength="100" autocomplete="off"><div class="err"></div></div>
+          <div class="field" data-f="monthlyPrice"><label for="p_monthlyPrice">Price per month (USD)</label><input id="p_monthlyPrice" name="monthlyPrice" inputmode="decimal" autocomplete="off" placeholder="199"><div class="err"></div></div>
+          <div class="field" data-f="trialDays"><label for="p_trialDays">Free trial (days)</label><input id="p_trialDays" name="trialDays" type="number" min="0" max="90" step="1" value="0"><div class="err"></div></div>
+          <div class="field full" data-f="description"><label for="p_description">Description <span class="sub">(optional)</span></label><input id="p_description" name="description" maxlength="500" autocomplete="off" placeholder="e.g. One location, up to 25 staff"><div class="err"></div></div>
+          <div class="field" data-f="sortOrder"><label for="p_sortOrder">Order in lists</label><input id="p_sortOrder" name="sortOrder" type="number" step="1" value="0"><div class="err"></div></div>
+          <div class="field" data-f="isActive"><label>&nbsp;</label><label class="check"><input type="checkbox" id="p_isActive" name="isActive" checked> Offered to new offices</label></div>
+        </div>
+      </div>
+      <div class="drawer-foot"><span class="form-error" id="planFormError"></span><button type="button" class="btn" data-close-modal>Cancel</button><button type="submit" class="btn primary" id="planSave">Save plan</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+  var STATUS = {
+    draft: 'Not set up', setting_up: 'Setting up', setup_failed: 'Setup failed', trial: 'Trial', active: 'Active',
+    past_due: 'Payment failed', suspended: 'Suspended', cancelled: 'Cancelled'
+  };
+  var state = { offices: [], plans: [], filter: 'all', q: '', editingOffice: null, editingPlan: null, openOfficeId: null, slugTouched: false };
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function money(n) { return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: Number(n) % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
+  function day(iso) { return iso ? new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : ''; }
+  function when(iso) { return iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; }
+  function badge(status) { return '<span class="badge s-' + esc(status) + '">' + esc(STATUS[status] || status) + '</span>'; }
+  function toast(msg) { var t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(function () { t.classList.remove('show'); }, 3000); }
+  function banner(msg, bad) { $('banner').innerHTML = msg ? '<div class="banner' + (bad ? ' bad' : '') + '">' + esc(msg) + '</div>' : ''; }
+
+  function api(method, url, body) {
+    return fetch(url, { method: method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' })
+      .then(function (res) {
+        if (res.status === 401) { location.href = '/login.html'; throw new Error('Please sign in.'); }
+        if (res.status === 403) { location.href = '/no-access.html'; throw new Error('No access.'); }
+        return res.text().then(function (text) {
+          var data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
+          if (!res.ok) {
+            var err = new Error((data && data.error) || ('The server answered ' + res.status + '.'));
+            err.status = res.status; err.fields = data && data.fields;
+            throw err;
+          }
+          return data;
+        });
+      });
+  }
+
+  // ---------------- tabs
+  function showTab(name) {
+    document.querySelectorAll('nav [data-tab]').forEach(function (b) { if (b.getAttribute('data-tab') === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    $('tab-offices').hidden = name !== 'offices';
+    $('tab-plans').hidden = name !== 'plans';
+    try { history.replaceState(null, '', name === 'plans' ? '#plans' : '#'); } catch (_) {}
+  }
+  document.querySelectorAll('nav [data-tab]').forEach(function (b) { b.addEventListener('click', function () { showTab(b.getAttribute('data-tab')); }); });
+
+  // ---------------- offices list
+  function renderChips() {
+    var counts = { all: state.offices.length };
+    state.offices.forEach(function (o) { counts[o.status] = (counts[o.status] || 0) + 1; });
+    var keys = ['all'].concat(Object.keys(STATUS).filter(function (k) { return counts[k]; }));
+    if (keys.indexOf(state.filter) < 0) state.filter = 'all';
+    $('statusChips').innerHTML = state.offices.length ? keys.map(function (k) {
+      return '<button type="button" class="chip" data-filter="' + k + '" aria-pressed="' + (state.filter === k) + '">' + (k === 'all' ? 'All' : esc(STATUS[k])) + '<b>' + counts[k] + '</b></button>';
+    }).join('') : '';
+  }
+  function filteredOffices() {
+    var q = state.q.trim().toLowerCase();
+    return state.offices.filter(function (o) {
+      if (state.filter !== 'all' && o.status !== state.filter) return false;
+      if (!q) return true;
+      return [o.name, o.slug, o.ownerFirstName + ' ' + o.ownerLastName, o.ownerEmail, o.city, o.state, o.planName].join(' ').toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  function renderOffices() {
+    renderChips();
+    var list = filteredOffices();
+    var box = $('officeList');
+    if (!state.offices.length) {
+      box.innerHTML = state.plans.some(function (p) { return p.isActive; })
+        ? '<div class="empty"><b>No offices yet</b>Click <a class="link" href="#" data-new-office>New office</a> to add the first one.</div>'
+        : '<div class="empty"><b>Add a plan first</b>Every office is on a plan. <a class="link" href="#" data-goto-plans>Create a plan</a>, then add offices.</div>';
+      return;
+    }
+    if (!list.length) { box.innerHTML = '<div class="empty"><b>No offices match</b>Try another search or status.</div>'; return; }
+    box.innerHTML = '<table><thead><tr><th>Office</th><th class="hide-sm">Owner</th><th class="hide-sm">Plan</th><th>Status</th><th class="hide-sm">Website</th><th class="hide-sm">Added</th></tr></thead><tbody>'
+      + list.map(function (o) {
+        return '<tr data-office="' + o.id + '" tabindex="0"><td><b>' + esc(o.name) + '</b><div class="sub">' + esc(o.slug) + (o.city ? ' · ' + esc(o.city) + (o.state ? ', ' + esc(o.state) : '') : '') + '</div></td>'
+          + '<td class="hide-sm">' + esc(o.ownerFirstName + ' ' + o.ownerLastName) + '<div class="sub">' + esc(o.ownerEmail) + '</div></td>'
+          + '<td class="hide-sm">' + esc(o.planName || '') + '</td>'
+          + '<td>' + badge(o.status) + '</td>'
+          + '<td class="hide-sm">' + (o.siteUrl ? '<a class="link" href="' + esc(o.siteUrl) + '" target="_blank" rel="noopener">Open</a>' : '<span class="sub">Not created yet</span>') + '</td>'
+          + '<td class="hide-sm">' + esc(day(o.createdAt)) + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+  $('statusChips').addEventListener('click', function (e) { var c = e.target.closest('[data-filter]'); if (!c) return; state.filter = c.getAttribute('data-filter'); renderOffices(); });
+  $('officeSearch').addEventListener('input', function (e) { state.q = e.target.value; renderOffices(); });
+  $('officeList').addEventListener('click', function (e) {
+    if (e.target.closest('a[target]')) return;
+    if (e.target.closest('[data-new-office]')) { e.preventDefault(); openOfficeForm(null); return; }
+    if (e.target.closest('[data-goto-plans]')) { e.preventDefault(); showTab('plans'); openPlanForm(null); return; }
+    var row = e.target.closest('[data-office]');
+    if (row) openOffice(Number(row.getAttribute('data-office')));
+  });
+  $('officeList').addEventListener('keydown', function (e) { var row = e.target.closest('[data-office]'); if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openOffice(Number(row.getAttribute('data-office'))); } });
+
+  // ---------------- office details
+  function openDrawer() { $('scrim').classList.add('open'); $('drawer').classList.add('open'); $('drawer').setAttribute('aria-hidden', 'false'); }
+  function closeDrawer() { $('scrim').classList.remove('open'); $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); state.openOfficeId = null; }
+  function openOffice(id) {
+    state.openOfficeId = id;
+    $('drawerTitle').textContent = 'Loading…'; $('drawerSub').innerHTML = ''; $('drawerBody').innerHTML = ''; $('drawerFoot').innerHTML = '';
+    openDrawer();
+    api('GET', '/api/offices/' + id).then(renderOffice).catch(function (err) { $('drawerBody').innerHTML = '<div class="banner bad">' + esc(err.message) + '</div>'; });
+  }
+  function renderOffice(o) {
+    if (state.openOfficeId !== o.id) return;
+    $('drawerTitle').textContent = o.name;
+    $('drawerSub').innerHTML = badge(o.status) + ' &nbsp;' + esc(o.slug);
+    var rows = [
+      ['Owner', esc(o.ownerFirstName + ' ' + o.ownerLastName)],
+      ['Email', '<a class="link" href="mailto:' + esc(o.ownerEmail) + '">' + esc(o.ownerEmail) + '</a>'],
+      ['Phone', esc(o.ownerPhone || '—')],
+      ['Location', esc([o.city, o.state].filter(Boolean).join(', ') || '—')],
+      ['Plan', esc(o.planName || '')],
+      ['Free trial', o.trialDays ? esc(o.trialDays + ' days') : 'None'],
+      ['Website', o.siteUrl ? '<a class="link" href="' + esc(o.siteUrl) + '" target="_blank" rel="noopener">' + esc(o.siteUrl) + '</a>' : 'Not created yet'],
+      ['Database', esc(o.databaseName || 'Not created yet')],
+      ['Added', esc(when(o.createdAt)) + (o.createdBy ? '<div class="sub">by ' + esc(o.createdBy) + '</div>' : '')]
+    ];
+    $('drawerBody').innerHTML = '<dl>' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>'
+      + (o.notes ? '<h3>Notes</h3><div style="white-space:pre-wrap">' + esc(o.notes) + '</div>' : '')
+      + '<h3>Setup</h3><div class="note">' + (o.status === 'draft' ? 'This office hasn’t been set up yet. Creating its database, website and owner invite comes in the next update.' : esc(STATUS[o.status] || o.status)) + '</div>'
+      + '<h3>History</h3><ul class="timeline">' + (o.events || []).map(function (ev) {
+        return '<li>' + esc(ev.message) + '<div class="sub">' + esc(when(ev.at)) + (ev.actor ? ' · ' + esc(ev.actor) : '') + '</div></li>';
+      }).join('') + '</ul>';
+    $('drawerFoot').innerHTML = '<button type="button" class="btn" id="editOfficeBtn">Edit details</button>'
+      + (o.status === 'draft' ? '<button type="button" class="btn danger" id="deleteOfficeBtn" style="margin-left:auto">Delete</button>' : '');
+    $('editOfficeBtn').onclick = function () { openOfficeForm(o); };
+    if ($('deleteOfficeBtn')) $('deleteOfficeBtn').onclick = function () { deleteOffice(o); };
+  }
+  function deleteOffice(o) {
+    var btn = $('deleteOfficeBtn');
+    if (btn.getAttribute('data-confirm') !== '1') { btn.setAttribute('data-confirm', '1'); btn.textContent = 'Click again to delete'; setTimeout(function () { if (btn.isConnected) { btn.removeAttribute('data-confirm'); btn.textContent = 'Delete'; } }, 4000); return; }
+    btn.disabled = true;
+    api('DELETE', '/api/offices/' + o.id).then(function () {
+      closeDrawer(); toast(o.name + ' deleted.'); return loadOffices();
+    }).catch(function (err) { btn.disabled = false; toast(err.message); });
+  }
+  $('scrim').addEventListener('click', closeDrawer);
+  document.querySelector('[data-close-drawer]').addEventListener('click', closeDrawer);
+
+  // ---------------- forms (shared)
+  function clearErrors(form) { form.querySelectorAll('.field').forEach(function (f) { f.classList.remove('bad'); var e = f.querySelector('.err'); if (e) e.textContent = ''; }); }
+  function showErrors(form, fields, errorEl, message) {
+    clearErrors(form);
+    var first = null;
+    Object.keys(fields || {}).forEach(function (k) {
+      var f = form.querySelector('[data-f="' + k + '"]');
+      if (!f) return;
+      f.classList.add('bad');
+      f.querySelector('.err').textContent = fields[k];
+      if (!first) first = f.querySelector('input, select, textarea');
+    });
+    errorEl.textContent = message || '';
+    if (first) first.focus();
+  }
+  function openModal(id) { $(id).classList.add('open'); setTimeout(function () { var i = $(id).querySelector('input:not([type=checkbox]), select'); if (i) i.focus(); }, 30); }
+  function closeModals() { document.querySelectorAll('.modal.open').forEach(function (m) { m.classList.remove('open'); }); }
+  document.querySelectorAll('[data-close-modal]').forEach(function (b) { b.addEventListener('click', closeModals); });
+  document.querySelectorAll('.modal').forEach(function (m) { m.addEventListener('mousedown', function (e) { if (e.target === m) closeModals(); }); });
+  document.addEventListener('keydown', function (e) { if (e.key !== 'Escape') return; if (document.querySelector('.modal.open')) closeModals(); else if ($('drawer').classList.contains('open')) closeDrawer(); });
+
+  // ---------------- office form
+  function slugify(name) {
+    return String(name || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').replace(/^[^a-z]+/, '').slice(0, 30).replace(/-+$/g, '');
+  }
+  function planLabel(p) { return p.name + ' — ' + money(p.monthlyPrice) + '/month' + (p.trialDays ? ', ' + p.trialDays + '-day trial' : '') + (p.isActive ? '' : ' (turned off)'); }
+  function fillPlanSelect(current) {
+    var options = state.plans.filter(function (p) { return p.isActive || p.id === current; });
+    $('f_planId').innerHTML = '<option value="">Choose a plan</option>' + options.map(function (p) { return '<option value="' + p.id + '">' + esc(planLabel(p)) + '</option>'; }).join('');
+    $('f_planId').value = current ? String(current) : '';
+  }
+  function slugHint() {
+    var s = $('f_slug').value.trim();
+    $('slugHint').textContent = s ? 'Website and database will be named rd-' + s + '. Lowercase letters, numbers and dashes.' : 'Used to name the office’s website and database. Lowercase letters, numbers and dashes.';
+  }
+  function openOfficeForm(o) {
+    if (!o && !state.plans.some(function (p) { return p.isActive; })) { showTab('plans'); toast('Create a plan first.'); openPlanForm(null); return; }
+    state.editingOffice = o;
+    var form = $('officeForm');
+    form.reset(); clearErrors(form); $('officeFormError').textContent = '';
+    $('officeModalTitle').textContent = o ? 'Edit ' + o.name : 'New office';
+    $('officeSave').textContent = o ? 'Save changes' : 'Add office';
+    fillPlanSelect(o ? o.planId : (state.plans.filter(function (p) { return p.isActive; })[0] || {}).id);
+    ['name', 'slug', 'ownerFirstName', 'ownerLastName', 'ownerEmail', 'ownerPhone', 'city', 'state', 'trialDays', 'notes'].forEach(function (k) { $('f_' + k).value = o && o[k] != null ? o[k] : ''; });
+    if (!o) { var p = state.plans.find(function (x) { return String(x.id) === $('f_planId').value; }); $('f_trialDays').value = p ? p.trialDays : 0; }
+    var locked = o && o.status !== 'draft';
+    $('f_slug').readOnly = !!locked;
+    state.slugTouched = !!o;
+    slugHint();
+    if (locked) $('slugHint').textContent = 'Can’t change after setup has started, because the website and database use it.';
+    openModal('officeModal');
+  }
+  $('f_name').addEventListener('input', function () { if (!state.slugTouched && !$('f_slug').readOnly) { $('f_slug').value = slugify($('f_name').value); slugHint(); } });
+  $('f_slug').addEventListener('input', function () { state.slugTouched = true; $('f_slug').value = $('f_slug').value.toLowerCase().replace(/\s+/g, '-'); slugHint(); });
+  $('f_planId').addEventListener('change', function () {
+    var p = state.plans.find(function (x) { return String(x.id) === $('f_planId').value; });
+    if (p && !state.editingOffice) $('f_trialDays').value = p.trialDays;
+  });
+  $('officeForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var form = e.target, o = state.editingOffice;
+    var body = {};
+    ['name', 'slug', 'ownerFirstName', 'ownerLastName', 'ownerEmail', 'ownerPhone', 'city', 'state', 'planId', 'trialDays', 'notes'].forEach(function (k) { body[k] = form.elements[k].value; });
+    if (o && o.status !== 'draft') delete body.slug;
+    $('officeSave').disabled = true;
+    api(o ? 'PUT' : 'POST', '/api/offices' + (o ? '/' + o.id : ''), body).then(function (saved) {
+      closeModals(); toast(o ? 'Changes saved.' : saved.name + ' added.');
+      return loadOffices().then(function () { openOffice(saved.id); });
+    }).catch(function (err) { showErrors(form, err.fields, $('officeFormError'), err.message); })
+      .then(function () { $('officeSave').disabled = false; });
+  });
+  $('newOfficeBtn').addEventListener('click', function () { openOfficeForm(null); });
+
+  // ---------------- plans
+  function renderPlans() {
+    var box = $('planList');
+    if (!state.plans.length) { box.innerHTML = '<div class="empty"><b>No plans yet</b><a class="link" href="#" data-new-plan>Create your first plan</a>, e.g. “Standard — $199/month”.</div>'; return; }
+    box.innerHTML = '<table><thead><tr><th>Plan</th><th>Price</th><th class="hide-sm">Free trial</th><th class="hide-sm">Offices</th><th>Offered</th></tr></thead><tbody>'
+      + state.plans.map(function (p) {
+        return '<tr data-plan="' + p.id + '" tabindex="0"><td><b>' + esc(p.name) + '</b>' + (p.description ? '<div class="sub">' + esc(p.description) + '</div>' : '') + '</td>'
+          + '<td>' + money(p.monthlyPrice) + '<span class="sub">/month</span></td>'
+          + '<td class="hide-sm">' + (p.trialDays ? p.trialDays + ' days' : 'None') + '</td>'
+          + '<td class="hide-sm">' + p.officeCount + '</td>'
+          + '<td><span class="badge ' + (p.isActive ? 's-on">Yes' : 's-off">No') + '</span></td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+  function openPlanForm(p) {
+    state.editingPlan = p;
+    var form = $('planForm');
+    form.reset(); clearErrors(form); $('planFormError').textContent = '';
+    $('planModalTitle').textContent = p ? 'Edit ' + p.name : 'New plan';
+    $('planSave').textContent = p ? 'Save changes' : 'Add plan';
+    $('p_name').value = p ? p.name : '';
+    $('p_monthlyPrice').value = p ? p.monthlyPrice : '';
+    $('p_trialDays').value = p ? p.trialDays : 0;
+    $('p_description').value = p && p.description ? p.description : '';
+    $('p_sortOrder').value = p ? p.sortOrder : 0;
+    $('p_isActive').checked = p ? p.isActive : true;
+    openModal('planModal');
+  }
+  $('planList').addEventListener('click', function (e) {
+    if (e.target.closest('[data-new-plan]')) { e.preventDefault(); openPlanForm(null); return; }
+    var row = e.target.closest('[data-plan]');
+    if (row) openPlanForm(state.plans.find(function (p) { return p.id === Number(row.getAttribute('data-plan')); }));
+  });
+  $('planList').addEventListener('keydown', function (e) { var row = e.target.closest('[data-plan]'); if (row && e.key === 'Enter') openPlanForm(state.plans.find(function (p) { return p.id === Number(row.getAttribute('data-plan')); })); });
+  $('planForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var form = e.target, p = state.editingPlan;
+    var body = { name: form.elements.name.value, monthlyPrice: form.elements.monthlyPrice.value, trialDays: form.elements.trialDays.value, description: form.elements.description.value, sortOrder: form.elements.sortOrder.value, isActive: form.elements.isActive.checked };
+    $('planSave').disabled = true;
+    api(p ? 'PUT' : 'POST', '/api/plans' + (p ? '/' + p.id : ''), body).then(function (saved) {
+      closeModals(); toast(p ? 'Plan saved.' : saved.name + ' added.');
+      return loadPlans().then(renderOffices);
+    }).catch(function (err) { showErrors(form, err.fields, $('planFormError'), err.message); })
+      .then(function () { $('planSave').disabled = false; });
+  });
+  $('newPlanBtn').addEventListener('click', function () { openPlanForm(null); });
+
+  // ---------------- load
+  function loadPlans() { return api('GET', '/api/plans').then(function (list) { state.plans = list || []; renderPlans(); }); }
+  function loadOffices() { return api('GET', '/api/offices').then(function (list) { state.offices = list || []; renderOffices(); }); }
+  api('GET', '/api/me').then(function (me) { $('whoName').textContent = me && me.name ? me.name : ''; }).catch(function () {});
+  Promise.all([loadPlans(), loadOffices()]).then(function () { banner(''); }).catch(function (err) {
+    banner(err.status === 503 ? err.message : 'Couldn’t load the Control Center: ' + err.message, err.status !== 503);
+    $('officeList').innerHTML = '<div class="empty">Nothing to show yet.</div>';
+    $('planList').innerHTML = '<div class="empty">Nothing to show yet.</div>';
+  });
+  if (location.hash === '#plans') showTab('plans');
+})();
+</script>
+</body>
+</html>
