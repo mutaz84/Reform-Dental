@@ -328,7 +328,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261130-fixes-v222';
+                const buildVersion = '20261130-attendance-sync-v223';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -62509,7 +62509,10 @@
             if (typeof syncEquipmentFromAPI === 'function') jobs.push(Promise.resolve(syncEquipmentFromAPI()).catch(() => false));
             if (typeof window.syncTeamsFromAPI === 'function') jobs.push(Promise.resolve(window.syncTeamsFromAPI()).catch(() => false));
             if (typeof syncEquipmentServicesFromAPI === 'function') jobs.push(Promise.resolve(syncEquipmentServicesFromAPI({ force: true })).catch(() => false));
-            if (typeof window.loadAttendanceDataFromApi === 'function') jobs.push(Promise.resolve(window.loadAttendanceDataFromApi()).catch(() => false));
+            if (typeof window.loadAttendanceDataFromApi === 'function') {
+                const attendanceIsOld = (Date.now() - (window.__rdAttendanceLoadedAt || 0)) > 60000;
+                jobs.push(Promise.resolve(window.loadAttendanceDataFromApi(attendanceIsOld)).catch(() => false));
+            }
             if (typeof API_BASE_URL !== 'undefined' && API_BASE_URL) {
                 jobs.push(fetch(`${API_BASE_URL}/requests`, { cache: 'no-store' }).then(res => res.ok ? res.json() : []).then(data => { window.__dashboardRequestsCache = Array.isArray(data) ? data : []; try { localStorage.setItem('requestsDatabase', JSON.stringify(window.__dashboardRequestsCache)); } catch (_) {} }).catch(() => false));
             }
@@ -114362,6 +114365,8 @@ console.log('? Global functions exported to window object');
                 const id = String(record?.id || '').trim();
                 if (!id || mergedById.has(id)) return;
                 if (!record?.clockIn && !record?.clockOut) return;
+                // Saved on the server before but no longer there: it was deleted, so drop it here too.
+                if (Number.parseInt(String(record?.dbId || ''), 10) > 0) return;
                 const ts = new Date(record?.createdAt || record?.clockIn || record?.clockOut || 0).getTime();
                 if (!Number.isFinite(ts)) return;
                 if ((nowMs - ts) > longWindowMs) return;
@@ -114528,6 +114533,7 @@ console.log('? Global functions exported to window object');
 
                 attendanceApiState.available = true;
                 attendanceApiState.initialized = true;
+                window.__rdAttendanceLoadedAt = Date.now();
                 await flushPendingRecordSyncQueue();
             } catch (_) {
                 attendanceApiState.available = false;
