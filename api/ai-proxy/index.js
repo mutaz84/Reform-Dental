@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * DentaBrain proxy. The app calls /api/ai/chat on its own site (with the user's sign-in token,
- * which withAuth checks). This forwards the question to the DentaBrain AI server on Railway and
- * adds a shared secret, so the AI server can refuse anyone who is not coming through here.
+ * DentaBrain proxy. The app calls /api/ai/chat (questions) and /api/ai/transcribe (the microphone
+ * button's recordings) on its own site, with the user's sign-in token, which withAuth checks.
+ * This forwards them to the DentaBrain AI server on Railway and adds a shared secret, so the AI
+ * server can refuse anyone who is not coming through here.
  *
  * Application settings (Static Web App > Settings > Environment variables):
  *   DENTABRAIN_SHARED_SECRET  a long random value. Set the SAME value as a variable on Railway
@@ -19,6 +20,7 @@ const http = require('http');
 const { withAuth, CORS_HEADERS } = require('../shared/auth');
 
 const DEFAULT_URL = 'https://reform-dental-production.up.railway.app';
+const ACTIONS = { chat: '/api/ai/chat', transcribe: '/api/ai/transcribe' };
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 40000;
 
@@ -64,7 +66,7 @@ async function handler(context, req) {
         context.res = { status: 204, headers: CORS_HEADERS };
         return;
     }
-    if (action !== 'chat' || req.method !== 'POST') {
+    if (!Object.prototype.hasOwnProperty.call(ACTIONS, action) || req.method !== 'POST') {
         context.res = { status: 404, headers: CORS_HEADERS, body: { detail: 'Not found' } };
         return;
     }
@@ -74,8 +76,13 @@ async function handler(context, req) {
         context.res = { status: 413, headers: CORS_HEADERS, body: { detail: 'That request is too large for DentaBrain.' } };
         return;
     }
-    if (!allowRequest(req.authUser && req.authUser.id)) {
-        context.res = { status: 429, headers: CORS_HEADERS, body: { detail: 'Too many questions in a few minutes. Please wait a moment and try again.' } };
+    // Questions and voice typing each have their own allowance.
+    const userId = String((req.authUser && req.authUser.id) || 'unknown');
+    if (!allowRequest(action === 'chat' ? userId : `${userId}:${action}`)) {
+        const detail = action === 'chat'
+            ? 'Too many questions in a few minutes. Please wait a moment and try again.'
+            : 'Too much voice typing in a few minutes. Please wait a moment and try again.';
+        context.res = { status: 429, headers: CORS_HEADERS, body: { detail } };
         return;
     }
 
@@ -85,7 +92,7 @@ async function handler(context, req) {
     if (secret) headers['X-DentaBrain-Key'] = secret;
 
     try {
-        const result = await forward(`${base}/api/ai/chat`, body, headers);
+        const result = await forward(`${base}${ACTIONS[action]}`, body, headers);
         // A 401 from the AI server means the two secrets don't match. Don't pass a 401 back:
         // the app would treat it as the user's sign-in expiring and sign them out.
         if (result.status === 401 || result.status === 403) {

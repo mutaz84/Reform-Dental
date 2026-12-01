@@ -849,7 +849,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-voice-typing-v230';
+                const buildVersion = '20261201-voice-server-v231';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -97819,6 +97819,9 @@ document.addEventListener('keydown', function(e) {
     #copilotPanel .copilot-composer-status:empty { display: none; }
     #copilotPanel .copilot-composer-status.is-live { color: #B42318; font-weight: 600; display: flex; align-items: center; gap: 7px; }
     #copilotPanel .copilot-composer-status.is-live::before { content: ''; flex: 0 0 8px; height: 8px; border-radius: 50%; background: #D92D20; animation: rdCopilotDot 1s ease-in-out infinite; }
+    #copilotPanel .copilot-composer-status.is-working { display: flex; align-items: center; gap: 7px; }
+    #copilotPanel .copilot-composer-status.is-working::before { content: ''; flex: 0 0 10px; height: 10px; border-radius: 50%; border: 2px solid var(--cp-line-2); border-top-color: var(--cp-brand); animation: rdCopilotSpin .8s linear infinite; }
+    @keyframes rdCopilotSpin { to { transform: rotate(360deg); } }
     #copilotPanel .copilot-composer-status.is-problem { color: #B42318; background: #FEF3F2; border: 1px solid #FECDCA; border-radius: 10px; padding: 7px 10px; }
     @keyframes rdCopilotDot { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
     #copilotPanel .copilot-composer.is-listening { border-color: #F3B8B2; }
@@ -97891,18 +97894,35 @@ document.addEventListener('keydown', function(e) {
         fit();
         syncSend();
     }
-    // Voice typing. Chrome and Edge turn speech into text with their own online speech service.
+    // Voice typing. Chrome turns speech into text live with its own online service. Where the
+    // browser's service isn't available (Edge often answers "network"; some browsers have none),
+    // the app records what's said and DentaBrain's server turns it into text (api/ai/transcribe).
+    // After the first time the browser's service fails, this browser goes straight to recording.
+    var ENGINE_KEY = 'rdVoiceTypingEngine';
+    var Recorder = window.MediaRecorder;
+    var canRecord = !!(Recorder && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
     var micState = 'off', heard = false, problem = '', silenceTimer = null, statusTimer = null, session = 0;
+    var rec = { recorder: null }, sendWhenReady = false;
     var VOICE_PROBLEMS = {
         'not-allowed': 'The microphone is blocked for this site. Click the icon at the left of the web address, allow Microphone, and try again.',
-        'service-not-allowed': 'This browser doesn’t allow voice typing here. Use Chrome or Edge.',
+        'service-not-allowed': 'This browser doesn’t allow voice typing here.',
         'audio-capture': 'No microphone found. Check it’s connected, and that Windows lets your browser use it (Settings › Privacy & security › Microphone).',
         'busy': 'The microphone is in use by another app, or Windows is blocking it. Close the other app and try again.',
         'network': 'Voice typing couldn’t reach the browser’s speech service. Check the internet connection and try again.',
         'no-speech': 'Didn’t hear anything. Click the microphone, wait for “Listening”, then speak.',
         'language-not-supported': 'Voice typing doesn’t support this language in your browser.',
-        'unsupported': 'Voice typing needs Chrome or Edge.'
+        'unsupported': 'Voice typing isn’t available in this browser.',
+        'server-off': 'Voice typing isn’t set up on DentaBrain’s server yet.',
+        'server-busy': 'Too much voice typing in a few minutes. Please wait a moment and try again.',
+        'too-long': 'That was too long to turn into text. Keep it under a minute.',
+        'server-down': 'DentaBrain couldn’t turn that into text right now. Please try again.'
     };
+    function engine() {
+        var saved = '';
+        try { saved = localStorage.getItem(ENGINE_KEY) || ''; } catch (_) {}
+        if (SpeechRec && (saved !== 'server' || !canRecord)) return 'browser';
+        return canRecord ? 'server' : '';
+    }
     function status(text, kind, holdMs) {
         var box = el('copilotMicStatus');
         if (!box) return;
@@ -97915,6 +97935,12 @@ document.addEventListener('keydown', function(e) {
         var msg = VOICE_PROBLEMS[code] || ('Voice typing stopped (' + (detail || code) + ').');
         status(msg, 'problem', 15000);
     }
+    function reportMicError(err) {
+        var name = err && err.name;
+        report(name === 'NotFoundError' || name === 'OverconstrainedError' ? 'audio-capture'
+            : (name === 'NotReadableError' || name === 'AbortError') ? 'busy'
+            : (name === 'NotAllowedError' || name === 'SecurityError') ? 'not-allowed' : 'unknown', name);
+    }
     function setMic(state) {
         micState = state;
         var mic = el('copilotMicBtn'), input = el('copilotInput'), composer = el('copilotComposer');
@@ -97923,31 +97949,30 @@ document.addEventListener('keydown', function(e) {
             input.setAttribute('placeholder', state === 'listening' ? 'Listening… speak now' : (state === 'waiting' ? 'Waiting for the microphone…' : input.dataset.placeholder));
         }
         if (composer) composer.classList.toggle('is-listening', state === 'listening');
-        if (!mic) return;
-        mic.classList.toggle('listening', state === 'listening');
-        mic.classList.toggle('waiting', state === 'waiting');
-        mic.title = state === 'off' ? 'Speak your question' : 'Stop listening';
-        mic.setAttribute('aria-label', mic.title);
-        mic.setAttribute('aria-pressed', state === 'off' ? 'false' : 'true');
+        if (mic) {
+            mic.classList.toggle('listening', state === 'listening');
+            mic.classList.toggle('waiting', state === 'waiting' || state === 'working');
+            mic.title = state === 'off' ? 'Speak your question' : (state === 'working' ? 'Turning your words into text…' : 'Stop listening');
+            mic.setAttribute('aria-label', mic.title);
+            mic.setAttribute('aria-pressed', state === 'off' ? 'false' : 'true');
+        }
         if (state === 'listening') status('Listening… click the microphone to stop', 'live');
         else if (state === 'waiting') status('Allow the microphone if your browser asks', 'live');
+        else if (state === 'working') status('Turning your words into text…', 'working');
     }
+    function stopTracks(stream) { try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {} }
     function quietFor(ms) {
         clearTimeout(silenceTimer);
         silenceTimer = setTimeout(function () { if (recognizer) { try { recognizer.stop(); } catch (_) {} } }, ms);
     }
-    function stopVoice(discard) {
-        clearTimeout(silenceTimer);
-        if (discard) session++;   // results still on their way are dropped (the question was sent)
-        if (recognizer) { try { discard ? recognizer.abort() : recognizer.stop(); } catch (_) {} }
-        if (discard || !recognizer) { setMic('off'); status(''); }
-    }
+
+    // --- The browser's own speech service (live words) ---
     function listen() {
         var input = el('copilotInput');
         if (!input) return;
-        var mine = ++session;
+        var mine = ++session, switchToRecording = false;
         heard = false; problem = '';
-        var rec = recognizer = new SpeechRec();
+        var sr = recognizer = new SpeechRec();
         recognizer.lang = navigator.language || 'en-US';
         recognizer.interimResults = true;
         recognizer.continuous = true;   // keep going through short pauses; stops after a few quiet seconds
@@ -97965,12 +97990,15 @@ document.addEventListener('keydown', function(e) {
         recognizer.onerror = function (e) {
             if (mine !== session) return;
             problem = (e && e.error) || 'unknown';
+            // The browser's service isn't there: record instead, now and from now on.
+            if (canRecord && (problem === 'network' || problem === 'service-not-allowed' || problem === 'language-not-supported')) { switchToRecording = true; return; }
             if (problem !== 'aborted') report(problem, e && e.message);
         };
         recognizer.onend = function () {
-            if (recognizer === rec) recognizer = null;
+            if (recognizer === sr) recognizer = null;
             if (mine !== session) return;
             clearTimeout(silenceTimer);
+            if (switchToRecording) { record(true); return; }
             setMic('off');
             if (!problem) {
                 if (!heard) report('no-speech');
@@ -97981,36 +98009,186 @@ document.addEventListener('keydown', function(e) {
         try { recognizer.start(); }
         catch (err) { recognizer = null; setMic('off'); report('unknown', err && err.message); }
     }
+
+    // --- Recording, turned into text by DentaBrain's server ---
+    function pickType() {
+        var types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+        for (var i = 0; i < types.length; i++) {
+            try { if (Recorder.isTypeSupported && Recorder.isTypeSupported(types[i])) return types[i]; } catch (_) {}
+        }
+        return '';
+    }
+    function record(remember) {
+        var mine = ++session;
+        setMic('listening');
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+            if (mine !== session) { stopTracks(stream); return; }
+            startRecorder(stream, mine, remember);
+        }, function (err) {
+            if (mine !== session) return;
+            setMic('off');
+            reportMicError(err);
+        });
+    }
+    function startRecorder(stream, mine, remember) {
+        var type = pickType(), r;
+        try { r = type ? new Recorder(stream, { mimeType: type }) : new Recorder(stream); }
+        catch (_) { stopTracks(stream); setMic('off'); report('unsupported'); return; }
+        sendWhenReady = false;
+        rec = { recorder: r, stream: stream, chunks: [], session: mine, started: Date.now(), spoke: false, measured: false, sendAfter: false, type: r.mimeType || type || 'audio/webm', audio: null, meter: null };
+        r.ondataavailable = function (e) { if (e.data && e.data.size) rec.chunks.push(e.data); };
+        r.onstop = function () { finishRecording(mine); };
+        try { r.start(250); } catch (_) { stopTracks(stream); rec = { recorder: null }; setMic('off'); report('unsupported'); return; }
+        // The browser's speech service failed and recording works: record in this browser from now on.
+        if (remember) { try { localStorage.setItem(ENGINE_KEY, 'server'); } catch (_) {} }
+        setMic('listening');
+        watchLevel(mine);
+    }
+    // Stop by itself: 2 seconds of quiet after speaking, 10 seconds with nothing said, or 55 seconds in all.
+    function watchLevel(mine) {
+        var Ctx = window.AudioContext || window.webkitAudioContext, analyser = null, buf = null, baseline = 0, samples = 0, lastLoud = 0;
+        try {
+            if (Ctx) {
+                rec.audio = new Ctx();
+                var source = rec.audio.createMediaStreamSource(rec.stream);
+                analyser = rec.audio.createAnalyser();
+                analyser.fftSize = 1024;
+                source.connect(analyser);
+                buf = new Float32Array(analyser.fftSize);
+                rec.measured = true;
+            }
+        } catch (_) { analyser = null; rec.measured = false; }
+        rec.meter = setInterval(function () {
+            if (mine !== session || !rec.recorder) return;
+            var now = Date.now(), elapsed = now - rec.started;
+            if (analyser) {
+                analyser.getFloatTimeDomainData(buf);
+                var sum = 0;
+                for (var i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+                var level = Math.sqrt(sum / buf.length);
+                if (samples < 4) { baseline = (baseline * samples + level) / (samples + 1); samples++; }
+                else if (level > Math.max(0.006, baseline * 3)) { rec.spoke = true; lastLoud = now; }
+                if (rec.spoke && now - lastLoud > 2000) { stopRecording(false, 'auto'); return; }
+                if (!rec.spoke && elapsed > 10000) { stopRecording(false, 'silent'); return; }
+            }
+            if (elapsed > 55000) stopRecording(false, 'auto');
+        }, 100);
+    }
+    function stopRecording(sendAfter, reason) {
+        if (!rec.recorder) return;
+        if (sendAfter) rec.sendAfter = true;
+        if (!rec.reason) rec.reason = reason || 'manual';
+        clearInterval(rec.meter);
+        if (rec.recorder.state !== 'inactive') { try { rec.recorder.stop(); } catch (_) {} }
+    }
+    function cleanupRecording() {
+        clearInterval(rec.meter);
+        if (rec.stream) stopTracks(rec.stream);
+        if (rec.audio && typeof rec.audio.close === 'function') { try { rec.audio.close(); } catch (_) {} }
+    }
+    function toBase64(blob) {
+        return new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function () { resolve(String(reader.result || '').split(',')[1] || ''); };
+            reader.onerror = function () { reject(reader.error); };
+            reader.readAsDataURL(blob);
+        });
+    }
+    function finishRecording(mine) {
+        var done = rec;
+        cleanupRecording();
+        rec = { recorder: null };
+        if (mine !== session) return;   // cancelled
+        var blob = new Blob(done.chunks, { type: done.type });
+        // Stopped by itself without hearing anything: nothing to send. Stopped by the person: always send.
+        if (done.reason === 'silent' || blob.size < 1000) { setMic('off'); report('no-speech'); return; }
+        setMic('working');
+        toBase64(blob).then(function (audio) {
+            return fetch('/api/ai/transcribe', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ audio: audio, mimeType: done.type, language: navigator.language || 'en-US' })
+            });
+        }).then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (body) { return { res: res, body: body }; });
+        }).then(function (out) {
+            if (mine !== session) return;
+            var sendNow = done.sendAfter || sendWhenReady;
+            sendWhenReady = false;
+            if (!out.res.ok) {
+                var code = out.res.status === 404 ? 'server-off' : out.res.status === 429 ? 'server-busy' : out.res.status === 413 ? 'too-long' : 'server-down';
+                setMic('off');
+                report(code);
+                return;
+            }
+            var text = String((out.body && out.body.text) || '').trim();
+            setMic('off');
+            if (!text) { report('no-speech'); return; }
+            status('');
+            var input = el('copilotInput');
+            if (!input) return;
+            input.value = input.value.trim() ? input.value.replace(/\s*$/, ' ') + text : text;
+            fit(); syncSend();
+            if (sendNow && window.ReformCopilot && typeof window.ReformCopilot.sendFromInput === 'function') window.ReformCopilot.sendFromInput();
+            else { try { input.focus(); } catch (_) {} }
+        }).catch(function () {
+            if (mine !== session) return;
+            sendWhenReady = false;
+            setMic('off');
+            report('server-down');
+        });
+    }
+
+    function stopVoice(discard) {
+        clearTimeout(silenceTimer);
+        if (discard) session++;   // anything still on its way is dropped (the question was sent)
+        if (rec.recorder) { stopRecording(false); if (discard) { cleanupRecording(); rec = { recorder: null }; } }
+        if (recognizer) { try { discard ? recognizer.abort() : recognizer.stop(); } catch (_) {} }
+        if (discard || (!recognizer && !rec.recorder)) { setMic('off'); status(''); }
+    }
     function dictate() {
+        if (micState === 'working') return;
+        if (micState === 'listening' && rec.recorder) { stopRecording(false); return; }
         if (micState !== 'off') { stopVoice(false); return; }
-        if (!SpeechRec) { report('unsupported'); return; }
+        var which = engine();
+        if (!which) { report('unsupported'); return; }
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') { listen(); return; }
         // Ask for the microphone first: the browser shows its prompt, and if there's no microphone
         // (or another app has it) we can say so plainly.
-        if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
-            setMic('waiting');
-            var mine = ++session;
-            navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-                try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
-                if (mine !== session || micState !== 'waiting') return;   // cancelled meanwhile
-                listen();
-            }, function (err) {
-                if (mine !== session) return;
-                setMic('off');
-                var name = err && err.name;
-                report(name === 'NotFoundError' || name === 'OverconstrainedError' ? 'audio-capture'
-                    : (name === 'NotReadableError' || name === 'AbortError') ? 'busy'
-                    : (name === 'NotAllowedError' || name === 'SecurityError') ? 'not-allowed' : 'unknown', name);
-            });
-        } else listen();
+        setMic('waiting');
+        var mine = ++session;
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+            if (mine !== session || micState !== 'waiting') { stopTracks(stream); return; }   // cancelled meanwhile
+            if (which === 'server') { startRecorder(stream, mine); return; }
+            stopTracks(stream);
+            listen();
+        }, function (err) {
+            if (mine !== session) return;
+            setMic('off');
+            reportMicError(err);
+        });
+    }
+    // Enter or Send while the microphone is on.
+    function sendPressed(e) {
+        if (micState === 'off') return;
+        if (rec.recorder || micState === 'working') {
+            // Recording: finish it, turn it into text, then send.
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (rec.recorder) stopRecording(true);
+            else sendWhenReady = true;
+            return;
+        }
+        stopVoice(true);   // live words are already in the box; send them
     }
     function init() {
         var mic = el('copilotMicBtn');
-        if (mic && !SpeechRec) mic.hidden = true;
+        if (mic && !SpeechRec && !canRecord) mic.hidden = true;
         var input = el('copilotInput'), send = el('copilotSendBtn');
         if (input) input.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && micState !== 'off') stopVoice(true);
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) sendPressed(e);
         }, true);
-        if (send) send.addEventListener('click', function () { if (micState !== 'off') stopVoice(true); }, true);
+        if (send) send.addEventListener('click', sendPressed, true);
         var messages = el('copilotMessages');
         if (messages) {
             try { new MutationObserver(place).observe(messages, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] }); } catch (_) {}

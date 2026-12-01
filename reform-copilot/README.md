@@ -154,6 +154,19 @@ Edit the `ContextEngine` object in the HTML file to pull from additional localSt
 ### Change the AI Model
 Edit `.env` → `OPENAI_MODEL`. You can also switch to Anthropic by modifying `server.py` to use the Anthropic SDK.
 
+## Voice typing (`/api/ai/transcribe`)
+
+The microphone button in DentaBrain's ask box types what's said. Chrome does this itself, live.
+Where the browser's own speech service isn't available (Edge often answers "network"; Firefox has
+none), the app records what's said and sends it through `api/ai-proxy` to `/api/ai/transcribe`
+here, which turns it into text with OpenAI (`OPENAI_TRANSCRIBE_MODEL`, default
+`gpt-4o-mini-transcribe`; `whisper-1` is tried if that model isn't available on the account).
+Recordings are limited to about a minute and aren't kept. `/api/ai/health` shows
+`"transcribe": true` once this version is running.
+
+Test: `pip install fastapi httpx openai python-dotenv pydantic` then `python tests/test_transcribe.py`
+(it uses a stand-in for OpenAI, so no key or cost).
+
 ## Locking the AI server (DENTABRAIN_SHARED_SECRET)
 
 The app no longer calls this server from the browser. It calls its own Azure API at
