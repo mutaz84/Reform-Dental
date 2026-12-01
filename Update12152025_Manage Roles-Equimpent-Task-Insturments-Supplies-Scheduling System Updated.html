@@ -171,6 +171,218 @@
             };
         })();
 
+        /* Office type lists: role, duty, room, vendor, equipment-service, service-ticket and
+           assignment-event types. They used to be kept only in the browser where they were added.
+           Now the server keeps them for each office (vendor types in VendorTypes, the rest in
+           Categories under their own types) and this browser keeps a copy for quick reading.
+           Each list's own code registers how to read it and refresh its screens in
+           window.__rdTypeListRegistry, and calls rdTypeLists.changed(list, before, after) when
+           someone edits it. */
+        window.RD_TYPE_LIST_CATEGORY_TYPES = ['role-type', 'duty-type', 'room-type', 'svc-type', 'ticket-type', 'event-type'];
+        (function () {
+            var LISTS = {
+                roleTypes:    { label: 'role types',    api: 'categories', categoryType: 'role-type',   key: 'reformDentalRoleTypes',   shape: 'records' },
+                dutyTypes:    { label: 'duty types',    api: 'categories', categoryType: 'duty-type',   key: 'reformDentalDutyTypes',   shape: 'records' },
+                vendorTypes:  { label: 'vendor types',  api: 'vendortypes',                             key: 'reformDentalVendorTypes', shape: 'records' },
+                roomTypes:    { label: 'room types',    api: 'categories', categoryType: 'room-type',   key: 'roomTypes',               shape: 'names', ignoreOrder: true },
+                serviceTypes: { label: 'service types', api: 'categories', categoryType: 'svc-type',    key: 'equipmentServiceTypes',   shape: 'names' },
+                ticketTypes:  { label: 'ticket types',  api: 'categories', categoryType: 'ticket-type', key: 'utilityTicketTypes',      shape: 'icons', icon: 'fa-ticket-alt' },
+                eventTypes:   { label: 'event types',   api: 'categories', categoryType: 'event-type',  key: 'teamEventTaskTypes',      shape: 'icons', icon: 'fa-calendar' }
+            };
+            var queue = Promise.resolve();
+
+            function registry(name) { var r = window.__rdTypeListRegistry || {}; return r[name] || {}; }
+            function base() {
+                try { return (typeof API_BASE_URL === 'string' && API_BASE_URL.trim()) ? API_BASE_URL.trim().replace(/\/$/, '') : '/api'; }
+                catch (_) { return '/api'; }
+            }
+            function office() { try { return localStorage.getItem('rdOfficeKey') || 'house'; } catch (_) { return 'house'; } }
+            function signedIn() { try { return !!localStorage.getItem('loggedInUser'); } catch (_) { return false; } }
+            function movedKey(name) { return 'rdTypeListOnServer:' + office() + ':' + name; }
+            function idsKey(name) { return 'rdTypeListServerIds:' + name; }
+            function isOnServer(name) { try { return localStorage.getItem(movedKey(name)) === '1'; } catch (_) { return false; } }
+            function readIds(name) { try { return JSON.parse(localStorage.getItem(idsKey(name)) || 'null'); } catch (_) { return null; } }
+            function nameKey(v) { return String(v || '').trim().toLowerCase(); }
+            function rowName(r) { return String((r && (r.Name != null ? r.Name : r.name)) || '').trim(); }
+            function rowId(r) { return Number(r && (r.Id != null ? r.Id : r.id)) || 0; }
+            function rowSort(r) { return Number(r && (r.SortOrder != null ? r.SortOrder : r.sortOrder)) || 0; }
+            function rowDesc(r) { return String((r && (r.Description != null ? r.Description : r.description)) || '').trim(); }
+
+            // Any list shape -> [{ id?, name, sortOrder, description, isActive }]
+            function entries(def, list) {
+                var arr = Array.isArray(list) ? list : [];
+                if (def.shape === 'names') {
+                    return arr.map(function (n, i) { return { id: null, name: String(n || '').trim(), sortOrder: i + 1, description: null, isActive: true }; })
+                        .filter(function (e) { return e.name; });
+                }
+                if (def.shape === 'icons') {
+                    return arr.filter(function (t) { return t && String(t.name || '').trim(); })
+                        .map(function (t, i) { return { id: null, name: String(t.name).trim(), sortOrder: i + 1, description: String(t.icon || '').trim() || null, isActive: true }; });
+                }
+                return arr.filter(function (t) { return t && String(t.name || '').trim(); })
+                    .map(function (t) { return { id: Number(t.id) || null, name: String(t.name).trim(), sortOrder: Number(t.sortOrder) || 0, description: null, isActive: t.isActive !== false }; });
+            }
+
+            function request(method, path, body) {
+                return fetch(base() + '/' + path, {
+                    method: method,
+                    cache: 'no-store',
+                    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+                    body: body ? JSON.stringify(body) : undefined
+                }).then(function (res) {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json().catch(function () { return null; });
+                });
+            }
+            function listPath(def) { return def.api === 'categories' ? 'categories?type=' + encodeURIComponent(def.categoryType) : def.api; }
+            function itemPath(def, id) { return def.api + '/' + encodeURIComponent(id); }
+            function bodyFor(def, e) {
+                var b = { name: e.name, sortOrder: e.sortOrder || 0, isActive: true };
+                if (def.api === 'categories') { b.categoryType = def.categoryType; b.description = e.description || null; }
+                return b;
+            }
+            function fetchRows(def) {
+                return request('GET', listPath(def)).then(function (data) {
+                    var rows = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : []);
+                    return rows.filter(function (r) { return rowName(r) && rowId(r); })
+                        .sort(function (a, b) { return (rowSort(a) - rowSort(b)) || rowName(a).localeCompare(rowName(b)); });
+                });
+            }
+            // Write this browser's copy in the list's own shape, and remember the server's IDs.
+            function store(name, def, rows) {
+                var seen = {}, unique = [], ids = {};
+                rows.forEach(function (r) {
+                    var k = nameKey(rowName(r));
+                    (ids[k] = ids[k] || []).push(rowId(r));
+                    if (!seen[k]) { seen[k] = 1; unique.push(r); }
+                });
+                var value;
+                if (def.shape === 'names') value = unique.map(rowName);
+                else if (def.shape === 'icons') value = unique.map(function (r) { return { name: rowName(r), icon: rowDesc(r) || def.icon }; });
+                else value = unique.map(function (r) { return { id: rowId(r), name: rowName(r), sortOrder: rowSort(r), isActive: true }; });
+                try {
+                    localStorage.setItem(def.key, JSON.stringify(value));
+                    localStorage.setItem(idsKey(name), JSON.stringify(ids));
+                } catch (_) {}
+            }
+            function refresh(name) { try { var fn = registry(name).refresh; if (typeof fn === 'function') fn(); } catch (_) {} }
+
+            function loadNow(name) {
+                var def = LISTS[name];
+                if (!def || !signedIn()) return Promise.resolve(false);
+                return fetchRows(def).then(function (rows) {
+                    if (isOnServer(name)) return rows;
+                    // First time on this browser: send up what it has that the server doesn't, so nothing is lost.
+                    var local = [];
+                    try {
+                        var read = registry(name).read;
+                        local = entries(def, typeof read === 'function' ? read() : JSON.parse(localStorage.getItem(def.key) || '[]'));
+                    } catch (_) { local = []; }
+                    var have = {};
+                    rows.forEach(function (r) { have[nameKey(rowName(r))] = 1; });
+                    var missing = local.filter(function (e) {
+                        var k = nameKey(e.name);
+                        if (e.isActive === false || have[k]) return false;
+                        have[k] = 1;
+                        return true;
+                    });
+                    return missing.reduce(function (p, e) {
+                        return p.then(function () { return request('POST', def.api, bodyFor(def, e)); });
+                    }, Promise.resolve()).then(function () {
+                        try { localStorage.setItem(movedKey(name), '1'); } catch (_) {}
+                        return missing.length ? fetchRows(def) : rows;
+                    });
+                }).then(function (rows) {
+                    store(name, def, rows);
+                    refresh(name);
+                    return true;
+                });
+            }
+
+            // What to send so the server matches an edit (before -> after), using the server's IDs.
+            function ops(def, ids, prev, next) {
+                var out = [], known = ids || {};
+                function idsFor(n) { return known[nameKey(n)] || []; }
+                if (def.shape === 'records') {
+                    var knownIds = {};
+                    Object.keys(known).forEach(function (k) { (known[k] || []).forEach(function (id) { knownIds[id] = 1; }); });
+                    var prevById = {}, nextIds = {};
+                    prev.forEach(function (e) { if (e.id && knownIds[e.id]) prevById[e.id] = e; });
+                    next.forEach(function (e) {
+                        if (e.id && knownIds[e.id]) {
+                            nextIds[e.id] = 1;
+                            var before = prevById[e.id];
+                            if (e.isActive === false) {
+                                if (!before || before.isActive !== false) out.push({ method: 'DELETE', path: itemPath(def, e.id) });
+                            } else if (!before || before.name !== e.name || before.sortOrder !== e.sortOrder) {
+                                out.push({ method: 'PUT', path: itemPath(def, e.id), body: bodyFor(def, e) });
+                            }
+                            return;
+                        }
+                        if (e.isActive !== false && !idsFor(e.name).length) out.push({ method: 'POST', path: def.api, body: bodyFor(def, e) });
+                    });
+                    Object.keys(prevById).forEach(function (id) {
+                        if (!nextIds[id] && prevById[id].isActive !== false) out.push({ method: 'DELETE', path: itemPath(def, id) });
+                    });
+                    return out;
+                }
+                var prevMap = {}, nextMap = {};
+                prev.forEach(function (e) { prevMap[nameKey(e.name)] = e; });
+                next.forEach(function (e) { nextMap[nameKey(e.name)] = e; });
+                Object.keys(prevMap).forEach(function (k) {
+                    if (!nextMap[k]) idsFor(k).forEach(function (id) { out.push({ method: 'DELETE', path: itemPath(def, id) }); });
+                });
+                Object.keys(nextMap).forEach(function (k) {
+                    var e = nextMap[k], before = prevMap[k], have = idsFor(k);
+                    if (!have.length) { out.push({ method: 'POST', path: def.api, body: bodyFor(def, e) }); return; }
+                    var orderChanged = !def.ignoreOrder && before && before.sortOrder !== e.sortOrder;
+                    var detailChanged = before && (before.name !== e.name || (before.description || null) !== (e.description || null));
+                    if (!before || orderChanged || detailChanged) out.push({ method: 'PUT', path: itemPath(def, have[0]), body: bodyFor(def, e) });
+                });
+                return out;
+            }
+
+            // One thing at a time, so loads and edits never cross.
+            function enqueue(task) {
+                var run = queue.then(task, task);
+                queue = run.catch(function () {});
+                return run;
+            }
+
+            function changed(name, prevList, nextList) {
+                var def = LISTS[name];
+                if (!def || !signedIn()) return Promise.resolve(false);
+                var prev = entries(def, prevList), next = entries(def, nextList);
+                return enqueue(function () {
+                    var ready = (isOnServer(name) && readIds(name)) ? Promise.resolve(true) : loadNow(name);
+                    return ready.then(function () {
+                        return ops(def, readIds(name), prev, next).reduce(function (p, op) {
+                            return p.then(function () { return request(op.method, op.path, op.body); });
+                        }, Promise.resolve());
+                    }).then(function () { return loadNow(name); }).catch(function () {
+                        try {
+                            if (typeof window.showNotification === 'function') {
+                                window.showNotification('Couldn’t save the ' + def.label + ' to the server. Please try again.', 'error');
+                            }
+                        } catch (_) {}
+                        return loadNow(name).catch(function () { return false; }).then(function () { return false; });
+                    });
+                });
+            }
+
+            window.rdTypeLists = {
+                lists: Object.keys(LISTS),
+                isOnServer: isOnServer,
+                load: function (name) { return enqueue(function () { return loadNow(name); }); },
+                loadAll: function () {
+                    return Promise.all(Object.keys(LISTS).map(function (n) {
+                        return enqueue(function () { return loadNow(n); }).catch(function () { return false; });
+                    })).then(function (results) { return results.every(Boolean); });
+                },
+                changed: changed
+            };
+        })();
+
         /* Office access: the server decides whether an office is on a free trial, read-only or
            locked (api/shared/access.js). This shows a note at the top of every screen, a message
            when a change is refused, and the locked screen. */
@@ -345,7 +557,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-gears-v225';
+                const buildVersion = '20261201-type-lists-v226';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -12760,6 +12972,10 @@
                         if (typeof window.checkAuth === 'function') {
                             window.checkAuth();
                         }
+                        // Load all of this office's lists now, as a page load does.
+                        if (typeof loadAllDataFromAPI === 'function') {
+                            Promise.resolve(loadAllDataFromAPI({ silent: true, refreshVisibleOnly: true })).catch(() => {});
+                        }
                         if (typeof updateUIForRole === 'function') {
                             updateUIForRole();
                         }
@@ -23407,10 +23623,19 @@
         }
 
         function saveRoomTypes(types) {
+            const before = loadRoomTypes();
             const cleanTypes = [...new Set((types || []).map(type => String(type || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
             localStorage.setItem('roomTypes', JSON.stringify(cleanTypes));
             populateRoomTypeDropdowns();
+            if (window.rdTypeLists) window.rdTypeLists.changed('roomTypes', before, cleanTypes);
         }
+        (window.__rdTypeListRegistry = window.__rdTypeListRegistry || {}).roomTypes = {
+            read: () => loadRoomTypes(),
+            refresh: () => {
+                try { populateRoomTypeDropdowns(); } catch (_) {}
+                if (typeof rdRenderTypeListSafely === 'function') rdRenderTypeListSafely('roomTypesManagerList', renderRoomTypesManager);
+            }
+        };
 
         function populateRoomTypeDropdowns() {
             const types = loadRoomTypes();
@@ -23449,6 +23674,7 @@
             if (!panel) return;
             panel.style.display = panel.style.display === 'none' || !panel.style.display ? 'block' : 'none';
             renderRoomTypesManager();
+            if (panel.style.display === 'block' && window.rdTypeLists) window.rdTypeLists.load('roomTypes');
             const input = document.getElementById('roomTypeManagerInput');
             if (panel.style.display === 'block' && input) input.focus();
         }
@@ -43491,10 +43717,17 @@
                     .map((t) => String(t || '').trim()).filter(Boolean);
                 const seen = new Set(); const out = [];
                 clean.forEach((t) => { const k = t.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(t); } });
+                const before = loadEquipmentServiceTypes();
                 localStorage.setItem(EQUIPMENT_SERVICE_TYPES_KEY, JSON.stringify(out));
+                if (window.rdTypeLists) window.rdTypeLists.changed('serviceTypes', before, out);
                 return out;
             } catch (_) { return []; }
         }
+
+        (window.__rdTypeListRegistry = window.__rdTypeListRegistry || {}).serviceTypes = {
+            read: () => loadEquipmentServiceTypes(),
+            refresh: () => { try { populateEquipmentServiceTypeDropdown(); } catch (_) {} }
+        };
 
         function populateEquipmentServiceTypeDropdown() {
             const select = document.getElementById('equipmentServiceType');
@@ -101574,7 +101807,9 @@ async function syncCategoriesFromAPI(options = {}) {
                     modifiedDate: raw?.modifiedDate ?? raw?.ModifiedDate ?? null
                 };
             })
-            .filter(Boolean);
+            .filter(Boolean)
+            // Office type lists (role, duty, room... types) share the table but aren't categories.
+            .filter((c) => !(window.RD_TYPE_LIST_CATEGORY_TYPES || []).includes(c.categoryType));
 
         if (normalized.length > 0) {
             saveCategoriesStorage(normalized);
@@ -102121,6 +102356,15 @@ function deleteCategory(catId) {
         });
 })();
 
+// Re-draw a type manager's list (after loading it from the server) unless someone is typing in it.
+function rdRenderTypeListSafely(containerId, render) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    const active = document.activeElement;
+    if (active && container.contains(active)) return;
+    try { render(); } catch (_) {}
+}
+
 // ============ VENDOR TYPE MANAGEMENT FUNCTIONS ============
 function loadVendorTypesFromStorage() {
     try {
@@ -102132,6 +102376,21 @@ function loadVendorTypesFromStorage() {
 function saveVendorTypesStorage(types) {
     localStorage.setItem('reformDentalVendorTypes', JSON.stringify(types));
 }
+
+// Used by the Vendor Types manager: save here and send the change to the server.
+function saveVendorTypesFromManager(types) {
+    const before = loadVendorTypesFromStorage();
+    saveVendorTypesStorage(types);
+    if (window.rdTypeLists) window.rdTypeLists.changed('vendorTypes', before, types);
+}
+(window.__rdTypeListRegistry = window.__rdTypeListRegistry || {}).vendorTypes = {
+    read: () => getNormalizedVendorTypes(),
+    refresh: () => {
+        try { populateVendorTypeDropdown(); } catch (_) {}
+        try { if (typeof populateVendorsPageTypeFilter === 'function') populateVendorsPageTypeFilter(); } catch (_) {}
+        rdRenderTypeListSafely('vendorTypeListContainer', renderVendorTypeList);
+    }
+};
 
 function getDefaultVendorTypes() {
     if ((typeof window.rdOfficeStartsBlank === 'function' && window.rdOfficeStartsBlank())) return [];
@@ -102188,7 +102447,8 @@ function getNormalizedVendorTypes() {
         nextSortOrder = Math.max(nextSortOrder, Number(normalizedType.sortOrder) || 0) + 1;
     }
 
-    getDefaultVendorTypes().forEach(upsertVendorType);
+    // Built-in starter types only until the list lives on the server (then deleting one sticks).
+    if (!(window.rdTypeLists && window.rdTypeLists.isOnServer('vendorTypes'))) getDefaultVendorTypes().forEach(upsertVendorType);
     loadVendorTypesFromStorage().forEach(upsertVendorType);
     collectVendorTypesFromExistingVendors().forEach(name => upsertVendorType({ name, isActive: true }));
 
@@ -102252,6 +102512,7 @@ function openVendorTypeManager() {
     managerModal.style.display = 'flex';
     document.getElementById('newVendorTypeName').value = '';
     renderVendorTypeList();
+    if (window.rdTypeLists) window.rdTypeLists.load('vendorTypes');
 }
 
 function closeVendorTypeManager() {
@@ -102307,15 +102568,7 @@ function addVendorType() {
         createdDate: new Date().toISOString()
     });
 
-    saveVendorTypesStorage(all);
-    // Sync to API
-    if (typeof API_BASE_URL !== 'undefined') {
-        fetch(API_BASE_URL + '/vendortypes', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: name, sortOrder: maxSort + 1 })
-        }).catch(err => console.error('VendorType API sync error:', err));
-    }
+    saveVendorTypesFromManager(all);
 
     input.value = '';
     renderVendorTypeList();
@@ -102351,15 +102604,7 @@ function editVendorTypeInline(vtId) {
         }
         vt.name = newName;
         vt.modifiedDate = new Date().toISOString();
-        saveVendorTypesStorage(all);
-        // Sync to API
-        if (typeof API_BASE_URL !== 'undefined') {
-            fetch(API_BASE_URL + '/vendortypes/' + vtId, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: newName, sortOrder: vt.sortOrder, isActive: true })
-            }).catch(err => console.error('VendorType API update error:', err));
-        }
+        saveVendorTypesFromManager(all);
         renderVendorTypeList();
     };
 
@@ -102377,12 +102622,7 @@ function deleteVendorType(vtId) {
     const idx = all.findIndex(t => t.id === vtId);
     if (idx > -1) {
         all[idx].isActive = false;
-        saveVendorTypesStorage(all);
-        // Sync to API
-        if (typeof API_BASE_URL !== 'undefined') {
-            fetch(API_BASE_URL + '/vendortypes/' + vtId, { method: 'DELETE' })
-                .catch(err => console.error('VendorType API delete error:', err));
-        }
+        saveVendorTypesFromManager(all);
     }
     renderVendorTypeList();
     showNotification('Vendor type deleted', 'success');
@@ -102404,11 +102644,21 @@ function loadRoleTypesFromStorage() {
 }
 
 function saveRoleTypesStorage(types) {
+    const before = loadRoleTypesFromStorage();
     localStorage.setItem('reformDentalRoleTypes', JSON.stringify(types));
+    if (window.rdTypeLists) window.rdTypeLists.changed('roleTypes', before, types);
 }
+(window.__rdTypeListRegistry = window.__rdTypeListRegistry || {}).roleTypes = {
+    read: () => loadRoleTypesFromStorage(),
+    refresh: () => {
+        try { populateRoleTypeDropdown(); } catch (_) {}
+        rdRenderTypeListSafely('roleTypeListContainer', renderRoleTypeList);
+    }
+};
 
 function initDefaultRoleTypes() {
     if ((typeof window.rdOfficeStartsBlank === 'function' && window.rdOfficeStartsBlank())) return;
+    if (window.rdTypeLists && window.rdTypeLists.isOnServer('roleTypes')) return; // the server's list is the list
     const existing = loadRoleTypesFromStorage();
     if (existing.length > 0) return;
 
@@ -102419,7 +102669,7 @@ function initDefaultRoleTypes() {
         { id: 4, name: 'Support', sortOrder: 4, isActive: true },
         { id: 5, name: 'Specialized', sortOrder: 5, isActive: true },
     ];
-    saveRoleTypesStorage(defaults);
+    localStorage.setItem('reformDentalRoleTypes', JSON.stringify(defaults)); // starter list, this browser only until moved to the server
 }
 
 function getActiveRoleTypes() {
@@ -102450,6 +102700,7 @@ function openRoleTypeManager() {
     document.getElementById('roleTypeManagerModal').style.display = 'flex';
     document.getElementById('newRoleTypeName').value = '';
     renderRoleTypeList();
+    if (window.rdTypeLists) window.rdTypeLists.load('roleTypes');
 }
 
 function closeRoleTypeManager() {
@@ -102502,14 +102753,6 @@ function addRoleType() {
     });
 
     saveRoleTypesStorage(all);
-    // Sync to API
-    if (typeof API_BASE_URL !== 'undefined') {
-        fetch(API_BASE_URL + '/roletypes', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: name, sortOrder: maxSort + 1 })
-        }).catch(err => console.error('RoleType API sync error:', err));
-    }
 
     input.value = '';
     renderRoleTypeList();
@@ -102546,14 +102789,6 @@ function editRoleTypeInline(rtId) {
         rt.name = newName;
         rt.modifiedDate = new Date().toISOString();
         saveRoleTypesStorage(all);
-        // Sync to API
-        if (typeof API_BASE_URL !== 'undefined') {
-            fetch(API_BASE_URL + '/roletypes/' + rtId, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: newName, sortOrder: rt.sortOrder, isActive: true })
-            }).catch(err => console.error('RoleType API update error:', err));
-        }
         renderRoleTypeList();
     };
 
@@ -102572,11 +102807,6 @@ function deleteRoleType(rtId) {
     if (idx > -1) {
         all[idx].isActive = false;
         saveRoleTypesStorage(all);
-        // Sync to API
-        if (typeof API_BASE_URL !== 'undefined') {
-            fetch(API_BASE_URL + '/roletypes/' + rtId, { method: 'DELETE' })
-                .catch(err => console.error('RoleType API delete error:', err));
-        }
     }
     renderRoleTypeList();
     showNotification('Role type deleted', 'success');
@@ -102590,11 +102820,21 @@ function loadDutyTypesFromStorage() {
 }
 
 function saveDutyTypesStorage(types) {
+    const before = loadDutyTypesFromStorage();
     localStorage.setItem('reformDentalDutyTypes', JSON.stringify(types));
+    if (window.rdTypeLists) window.rdTypeLists.changed('dutyTypes', before, types);
 }
+(window.__rdTypeListRegistry = window.__rdTypeListRegistry || {}).dutyTypes = {
+    read: () => loadDutyTypesFromStorage(),
+    refresh: () => {
+        try { populateDutyTypeDropdown(); } catch (_) {}
+        rdRenderTypeListSafely('dutyTypeListContainer', renderDutyTypeList);
+    }
+};
 
 function initDefaultDutyTypes() {
     if ((typeof window.rdOfficeStartsBlank === 'function' && window.rdOfficeStartsBlank())) return;
+    if (window.rdTypeLists && window.rdTypeLists.isOnServer('dutyTypes')) return; // the server's list is the list
     const existing = loadDutyTypesFromStorage();
     if (existing.length > 0) return;
 
@@ -102606,7 +102846,7 @@ function initDefaultDutyTypes() {
         { id: 5, name: 'Safety', sortOrder: 5, isActive: true },
         { id: 6, name: 'Training', sortOrder: 6, isActive: true },
     ];
-    saveDutyTypesStorage(defaults);
+    localStorage.setItem('reformDentalDutyTypes', JSON.stringify(defaults)); // starter list, this browser only until moved to the server
 }
 
 function getActiveDutyTypes() {
@@ -102639,6 +102879,7 @@ function openDutyTypeManager() {
     modal.style.zIndex = '10300'; // Higher than duties modal
     document.getElementById('newDutyTypeName').value = '';
     renderDutyTypeList();
+    if (window.rdTypeLists) window.rdTypeLists.load('dutyTypes');
 }
 
 function closeDutyTypeManager() {
@@ -102693,14 +102934,6 @@ function addDutyType() {
     });
 
     saveDutyTypesStorage(all);
-    // Sync to API
-    if (typeof API_BASE_URL !== 'undefined') {
-        fetch(API_BASE_URL + '/dutytypes', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: name, sortOrder: maxSort + 1 })
-        }).catch(err => console.error('DutyType API sync error:', err));
-    }
 
     input.value = '';
     renderDutyTypeList();
@@ -102737,14 +102970,6 @@ function editDutyTypeInline(dtId) {
         dt.name = newName;
         dt.modifiedDate = new Date().toISOString();
         saveDutyTypesStorage(all);
-        // Sync to API
-        if (typeof API_BASE_URL !== 'undefined') {
-            fetch(API_BASE_URL + '/dutytypes/' + dtId, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: newName, sortOrder: dt.sortOrder, isActive: true })
-            }).catch(err => console.error('DutyType API update error:', err));
-        }
         renderDutyTypeList();
     };
 
@@ -102763,11 +102988,6 @@ function deleteDutyType(dtId) {
     if (idx > -1) {
         all[idx].isActive = false;
         saveDutyTypesStorage(all);
-        // Sync to API
-        if (typeof API_BASE_URL !== 'undefined') {
-            fetch(API_BASE_URL + '/dutytypes/' + dtId, { method: 'DELETE' })
-                .catch(err => console.error('DutyType API delete error:', err));
-        }
     }
     renderDutyTypeList();
     showNotification('Duty type deleted', 'success');
@@ -106000,7 +106220,8 @@ async function loadAllDataFromAPI(options = {}) {
             { name: 'assignments', fn: typeof window.syncTeamsFromAPI === 'function' ? (() => window.syncTeamsFromAPI()) : null },
             { name: 'schedules', fn: typeof syncSchedulesFromAPIWithRetry === 'function' ? (() => syncSchedulesFromAPIWithRetry({ attempts: 4, delayMs: 700 })) : (typeof syncSchedulesFromAPI === 'function' ? syncSchedulesFromAPI : null) },
             { name: 'vendors', fn: typeof syncVendorsFromAPI === 'function' ? syncVendorsFromAPI : null },
-            { name: 'roles', fn: typeof syncRolesFromAPI === 'function' ? syncRolesFromAPI : null }
+            { name: 'roles', fn: typeof syncRolesFromAPI === 'function' ? syncRolesFromAPI : null },
+            { name: 'typeLists', fn: (window.rdTypeLists && typeof window.rdTypeLists.loadAll === 'function') ? (() => window.rdTypeLists.loadAll()) : null }
         ];
 
         const missing = syncSteps.filter(s => !s.fn).map(s => s.name);
@@ -127409,10 +127630,13 @@ console.log('? Global functions exported to window object');
                     .map(function(t) { return { name: String(t.name).trim(), icon: String(t.icon||'fa-calendar').trim() || 'fa-calendar' }; });
                 var seen = {}, out = [];
                 clean.forEach(function(t) { var k = t.name.toLowerCase(); if (!seen[k]) { seen[k] = 1; out.push(t); } });
+                var before = loadTaskTypes();
                 localStorage.setItem(TASK_TYPES_KEY, JSON.stringify(out));
+                if (window.rdTypeLists) window.rdTypeLists.changed('eventTypes', before, out);
                 return out;
             } catch(e) { return []; }
         }
+        (window.__rdTypeListRegistry = window.__rdTypeListRegistry || {}).eventTypes = { read: function() { return loadTaskTypes(); } };
         function getTaskTypeNames() { return loadTaskTypes().map(function(t) { return t.name; }); }
         function getTaskTypeIcon(name) {
             var n = String(name || '').trim();
@@ -129258,10 +129482,13 @@ console.log('? Global functions exported to window object');
                     .map(function(t) { return { name: String(t.name).trim(), icon: String(t.icon||'fa-ticket-alt').trim() || 'fa-ticket-alt' }; });
                 var seen = {}, out = [];
                 clean.forEach(function(t) { var k = t.name.toLowerCase(); if (!seen[k]) { seen[k] = 1; out.push(t); } });
+                var before = utLoadTypes();
                 localStorage.setItem(UT_TYPES_KEY, JSON.stringify(out));
+                if (window.rdTypeLists) window.rdTypeLists.changed('ticketTypes', before, out);
                 return out;
             } catch(e) { return []; }
         }
+        (window.__rdTypeListRegistry = window.__rdTypeListRegistry || {}).ticketTypes = { read: function() { return utLoadTypes(); } };
         function utGetTypeNames() { return utLoadTypes().map(function(t) { return t.name; }); }
         function utGetTypeIcon(name) {
             var n = String(name || '').trim();
