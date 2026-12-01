@@ -849,7 +849,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-office-records-v228';
+                const buildVersion = '20261201-dentabrain-home-v229';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -97718,6 +97718,16 @@ document.addEventListener('keydown', function(e) {
         </div>
         <div class="copilot-history-list" id="copilotHistoryList"></div>
     </div>
+    <div class="copilot-home" id="copilotHome">
+        <h2 class="copilot-home-greeting"><span data-copilot-greeting>Hello!</span><span class="copilot-home-line">Let’s keep your practice running smoothly.</span></h2>
+        <div class="copilot-home-slot" id="copilotComposerSlot"></div>
+        <div class="copilot-home-starters">
+            <button type="button" data-rd-btn="skip" class="copilot-home-starter" onclick="window.ReformCopilot.sendMessage('How many employees are working today?')"><i class="fas fa-users" aria-hidden="true"></i>Who’s working today?</button>
+            <button type="button" data-rd-btn="skip" class="copilot-home-starter" onclick="window.ReformCopilot.sendMessage('What supplies are running low?')"><i class="fas fa-boxes" aria-hidden="true"></i>Low supplies</button>
+            <button type="button" data-rd-btn="skip" class="copilot-home-starter" onclick="window.ReformCopilot.sendMessage('Show me today\'s schedule')"><i class="fas fa-calendar" aria-hidden="true"></i>Today’s schedule</button>
+            <button type="button" data-rd-btn="skip" class="copilot-home-starter" onclick="window.ReformCopilot.sendMessage('Navigate to equipment page')"><i class="fas fa-tools" aria-hidden="true"></i>Go to equipment</button>
+        </div>
+    </div>
     <div class="copilot-messages" id="copilotMessages">
         <!-- Welcome screen shown initially -->
         <div class="copilot-welcome" id="copilotWelcome">
@@ -97741,18 +97751,186 @@ document.addEventListener('keydown', function(e) {
         </div>
     </div>
     <div class="copilot-suggestions" id="copilotSuggestions" style="display: none;"></div>
-    <div class="copilot-input-area">
-        <input type="text" class="copilot-input" id="copilotInput" placeholder="Ask me anything about your practice..."
-               onkeydown="if(event.key==='Enter' && !event.shiftKey) { event.preventDefault(); window.ReformCopilot.sendFromInput(); }">
-        <input type="file" id="copilotDocumentInput" multiple accept=".txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.pdf,.doc,.docx" style="display: none;" onchange="window.ReformCopilot.handleDocumentUpload(event)">
-        <button class="copilot-send-btn" id="copilotUploadBtn" onclick="window.ReformCopilot.openDocumentPicker()" title="Upload document" style="margin-right: 0.35rem;">
-            <i class="fas fa-paperclip"></i>
-        </button>
-        <button class="copilot-send-btn" id="copilotSendBtn" onclick="window.ReformCopilot.sendFromInput()">
-            <i class="fas fa-paper-plane"></i>
-        </button>
+    <div class="copilot-composer-dock" id="copilotComposerDock">
+        <div class="copilot-composer" id="copilotComposer">
+            <textarea class="copilot-composer-input" id="copilotInput" rows="1" placeholder="Ask DentaBrain anything about your practice" aria-label="Ask DentaBrain"
+                      onkeydown="if(event.key==='Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); window.ReformCopilot.sendFromInput(); }"
+                      oninput="window.rdCopilotComposer && window.rdCopilotComposer.refresh()"></textarea>
+            <input type="file" id="copilotDocumentInput" multiple accept=".txt,.md,.markdown,.csv,.json,.log,.xml,.html,.htm,.pdf,.doc,.docx" style="display: none;" onchange="window.ReformCopilot.handleDocumentUpload(event)">
+            <div class="copilot-composer-bar">
+                <span class="copilot-composer-avatar" title="DentaBrain" aria-hidden="true"><i class="fas fa-brain"></i></span>
+                <div class="copilot-composer-tools">
+                    <button type="button" data-rd-btn="skip" class="copilot-composer-recents" onclick="window.ReformCopilot.toggleHistory()" title="Your recent conversations">
+                        <i class="fas fa-clock-rotate-left" aria-hidden="true"></i><span>Recents</span>
+                    </button>
+                    <span class="copilot-composer-sep" aria-hidden="true"></span>
+                    <button type="button" data-rd-btn="skip" class="copilot-composer-tool" id="copilotUploadBtn" onclick="window.ReformCopilot.openDocumentPicker()" title="Add a document" aria-label="Add a document">
+                        <i class="fas fa-plus" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" data-rd-btn="skip" class="copilot-composer-tool" id="copilotMicBtn" onclick="window.rdCopilotComposer && window.rdCopilotComposer.dictate()" title="Speak your question" aria-label="Speak your question">
+                        <i class="fas fa-microphone" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" data-rd-btn="skip" class="copilot-composer-send" id="copilotSendBtn" onclick="window.ReformCopilot.sendFromInput()" title="Send" aria-label="Send">
+                        <i class="fas fa-arrow-up" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
     </div>
 </div>
+<style id="rdCopilotHomeStyle">
+    #copilotPanel { --cp-ink: #1C1D1F; --cp-muted: #5B5F66; --cp-line: #E4E2DC; --cp-line-2: #D9D6CF; --cp-soft: #F4F3EF; --cp-brand: #0F5E75; }
+    /* Light header */
+    html body #copilotPanel .copilot-header { background: #fff !important; color: var(--cp-ink) !important; border-bottom: 1px solid var(--cp-line); padding: 12px 16px; }
+    html body #copilotPanel .copilot-header .copilot-icon { width: 30px; height: 30px; border-radius: 9px; background: var(--cp-brand); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
+    html body #copilotPanel .copilot-header-title { font-size: 15px; letter-spacing: 0; }
+    html body #copilotPanel .copilot-header-subtitle { color: var(--cp-muted); opacity: 1; font-size: 12px; }
+    html body #copilotPanel .copilot-header-actions button { background: transparent !important; color: var(--cp-muted) !important; border: 1px solid transparent; }
+    html body #copilotPanel .copilot-header-actions button:hover { background: var(--cp-soft) !important; color: var(--cp-ink) !important; border-color: var(--cp-line); }
+    html body #copilotPanel .copilot-status { background: #fff; border-bottom: 1px solid var(--cp-line); padding: 6px 16px; color: var(--cp-muted); }
+
+    /* Opening view */
+    #copilotPanel .copilot-home { display: none; }
+    #copilotPanel.copilot-empty .copilot-home { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px 18px 28px; overflow-y: auto; background: #fff; }
+    #copilotPanel.copilot-empty .copilot-messages,
+    #copilotPanel.copilot-empty .copilot-suggestions,
+    #copilotPanel.copilot-empty .copilot-composer-dock { display: none !important; }
+    #copilotPanel .copilot-home-greeting { margin: 0; text-align: center; color: var(--cp-ink); font-weight: 600; font-size: 20px; line-height: 1.25; letter-spacing: -0.01em; }
+    #copilotPanel .copilot-home-greeting > span { display: block; text-wrap: balance; }
+    #copilotPanel .copilot-home-slot { width: 100%; max-width: 780px; }
+    #copilotPanel .copilot-home-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 780px; }
+    #copilotPanel .copilot-home-starter { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border: 1px solid var(--cp-line); border-radius: 999px; background: #fff; color: var(--cp-ink); font-size: 13px; font-weight: 500; font-family: inherit; cursor: pointer; }
+    #copilotPanel .copilot-home-starter i { color: var(--cp-muted); font-size: 12px; }
+    #copilotPanel .copilot-home-starter:hover { background: var(--cp-soft); border-color: var(--cp-line-2); }
+    #copilotPanel.fullscreen .copilot-home-greeting { font-size: 32px; }
+    #copilotPanel.fullscreen.copilot-empty .copilot-home { gap: 22px; padding-bottom: 12vh; }
+
+    /* The ask box */
+    #copilotPanel .copilot-composer { background: #fff; border: 1px solid var(--cp-line); border-radius: 20px; box-shadow: 0 4px 18px rgba(28, 29, 31, .07); padding: 14px 14px 10px 18px; display: flex; flex-direction: column; gap: 8px; transition: border-color .15s ease, box-shadow .15s ease; }
+    #copilotPanel .copilot-composer:focus-within { border-color: #C9DCE1; }
+    #copilotPanel .copilot-composer-input { display: block; width: 100%; min-height: 24px !important; height: auto; max-height: 180px; border: 0 !important; border-radius: 0 !important; outline: 0 !important; box-shadow: none !important; resize: none; padding: 0 !important; margin: 0; background: transparent !important; color: var(--cp-ink) !important; font-size: 15px !important; font-weight: 400; line-height: 24px !important; font-family: inherit; overflow-y: auto; }
+    #copilotPanel .copilot-composer-input::placeholder { color: #8A8E95; }
+    #copilotPanel .copilot-home .copilot-composer-input { min-height: 48px !important; }
+    #copilotPanel .copilot-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    #copilotPanel .copilot-composer-avatar { width: 26px; height: 26px; border-radius: 8px; background: var(--cp-brand); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; flex: 0 0 auto; }
+    #copilotPanel .copilot-composer-tools { display: flex; align-items: center; gap: 4px; }
+    #copilotPanel .copilot-composer-recents { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--cp-ink); font-size: 14px; font-weight: 500; font-family: inherit; cursor: pointer; }
+    #copilotPanel .copilot-composer-sep { width: 1px; height: 16px; background: var(--cp-line-2); margin: 0 4px; }
+    #copilotPanel .copilot-composer-tool { width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--cp-ink); display: inline-flex; align-items: center; justify-content: center; font-size: 15px; cursor: pointer; }
+    #copilotPanel .copilot-composer-recents:hover,
+    #copilotPanel .copilot-composer-tool:hover { background: var(--cp-soft); }
+    #copilotPanel .copilot-composer-tool.listening { background: #FDECEC; color: #B42318; animation: rdCopilotListen 1.2s ease-in-out infinite; }
+    #copilotPanel .copilot-composer-tool[hidden] { display: none; }
+    @keyframes rdCopilotListen { 0%, 100% { box-shadow: 0 0 0 0 rgba(180, 35, 24, .25); } 50% { box-shadow: 0 0 0 5px rgba(180, 35, 24, 0); } }
+    #copilotPanel .copilot-composer-send { width: 32px; height: 32px; margin-left: 2px; padding: 0; border: 0; border-radius: 50%; background: var(--cp-soft); color: #8A8E95; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; cursor: default; transition: background-color .15s ease; }
+    #copilotPanel .copilot-composer.has-text .copilot-composer-send { background: var(--cp-ink); color: #fff; cursor: pointer; }
+    #copilotPanel .copilot-composer.has-text .copilot-composer-send:hover { background: var(--cp-brand); }
+    #copilotPanel .copilot-composer-send:disabled { opacity: .55; cursor: not-allowed; }
+    #copilotPanel .copilot-composer-dock { flex-shrink: 0; padding: 10px 14px 14px; background: var(--bg-primary, #fff); }
+    #copilotPanel.fullscreen .copilot-composer-dock .copilot-composer { max-width: 860px; margin: 0 auto; }
+    @media (prefers-reduced-motion: reduce) { #copilotPanel .copilot-composer-tool.listening { animation: none; } }
+</style>
+<script>
+/* DentaBrain ask box: shows under the greeting while the conversation is empty and at the bottom
+   once it starts; grows with what's typed; the microphone fills it in by voice where the browser
+   supports speech recognition. */
+(function () {
+    var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var recognizer = null, listening = false;
+    function el(id) { return document.getElementById(id); }
+    function firstName() {
+        var name = '';
+        try { name = String(localStorage.getItem('userName') || '').trim(); } catch (_) {}
+        if (!name || name.indexOf('@') !== -1) return '';
+        return name.split(/\s+/)[0];
+    }
+    function greeting() {
+        var h = new Date().getHours();
+        var part = h < 12 ? 'Good morning' : (h < 18 ? 'Good afternoon' : 'Good evening');
+        var n = firstName();
+        return part + (n ? ', ' + n : '') + '!';
+    }
+    function isEmpty() {
+        var w = el('copilotWelcome');
+        return !!(w && w.isConnected && w.style.display !== 'none');
+    }
+    function fit() {
+        var input = el('copilotInput');
+        if (!input) return;
+        input.style.height = 'auto';
+        input.style.height = Math.min(input.scrollHeight, 180) + 'px';
+    }
+    function syncSend() {
+        var input = el('copilotInput'), composer = el('copilotComposer');
+        if (composer && input) composer.classList.toggle('has-text', !!input.value.trim());
+    }
+    function place() {
+        var panel = el('copilotPanel'), composer = el('copilotComposer');
+        var slot = el('copilotComposerSlot'), dock = el('copilotComposerDock');
+        if (!panel || !composer || !slot || !dock) return;
+        var empty = isEmpty();
+        var target = empty ? slot : dock;
+        if (composer.parentNode !== target) {
+            var input = el('copilotInput');
+            var hadFocus = !!input && document.activeElement === input;
+            target.appendChild(composer);
+            if (hadFocus) { try { input.focus(); } catch (_) {} }
+        }
+        panel.classList.toggle('copilot-empty', empty);
+        var g = panel.querySelector('[data-copilot-greeting]');
+        if (g) { var t = greeting(); if (g.textContent !== t) g.textContent = t; }
+        fit();
+        syncSend();
+    }
+    function setMic(on) {
+        var mic = el('copilotMicBtn');
+        if (!mic) return;
+        mic.classList.toggle('listening', on);
+        mic.title = on ? 'Stop listening' : 'Speak your question';
+        mic.setAttribute('aria-label', mic.title);
+        mic.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    function dictate() {
+        var input = el('copilotInput');
+        if (!input || !SpeechRec) return;
+        if (listening && recognizer) { try { recognizer.stop(); } catch (_) {} return; }
+        recognizer = new SpeechRec();
+        recognizer.lang = navigator.language || 'en-US';
+        recognizer.interimResults = true;
+        recognizer.continuous = false;
+        var before = input.value ? input.value.replace(/\s*$/, ' ') : '';
+        recognizer.onresult = function (e) {
+            var said = '';
+            for (var i = 0; i < e.results.length; i++) said += e.results[i][0].transcript;
+            input.value = before + said;
+            fit(); syncSend();
+        };
+        recognizer.onerror = function (e) {
+            if (e && (e.error === 'not-allowed' || e.error === 'service-not-allowed')) {
+                try { if (typeof window.showNotification === 'function') window.showNotification('Allow the microphone for this site to speak your question.', 'warning'); } catch (_) {}
+            }
+        };
+        recognizer.onend = function () { listening = false; setMic(false); try { input.focus(); } catch (_) {} };
+        try { recognizer.start(); listening = true; setMic(true); } catch (_) { listening = false; setMic(false); }
+    }
+    function init() {
+        var mic = el('copilotMicBtn');
+        if (mic && !SpeechRec) mic.hidden = true;
+        var messages = el('copilotMessages');
+        if (messages) {
+            try { new MutationObserver(place).observe(messages, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] }); } catch (_) {}
+        }
+        var panel = el('copilotPanel');
+        if (panel) {
+            // Refresh the greeting (time of day, name) each time the panel opens.
+            try { new MutationObserver(function () { if (panel.classList.contains('open')) place(); }).observe(panel, { attributes: true, attributeFilter: ['class'] }); } catch (_) {}
+        }
+        place();
+    }
+    window.rdCopilotComposer = { refresh: function () { fit(); syncSend(); }, place: place, dictate: dictate };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
 
 <!-- Team Chat Panel (floating, non-blocking) -->
 <div id="chatPanel">
