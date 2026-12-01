@@ -557,7 +557,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-type-lists-v226';
+                const buildVersion = '20261201-rail-arrow-v227';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -1067,6 +1067,7 @@
             if (!c) return;
             c.classList.toggle('right-sidebar-on-left', side === 'left');
             updateLabel(side);
+            syncRailArrow();
         }
         function setSide(side) {
             side = side === 'left' ? 'left' : 'right';
@@ -1080,20 +1081,74 @@
         window.setRightSidebarSide = setSide;
         window.getRightSidebarSide = getSavedSide;
 
-        // ---- drag handle (small "grip" tab on the rail edge) ----
+        // ---- arrow tab on the rail edge: click hides/shows the panel, drag moves it to the other side ----
+        var RAIL_ARROW_CSS = [
+            'html #unifiedRightRail #railSideDragHandle.rd-rail-arrow{position:absolute!important;top:14px!important;left:-23px!important;right:auto!important;width:22px!important;height:52px!important;padding:0!important;',
+            'border:1px solid #D9D6CF!important;border-radius:8px!important;background:#fff!important;color:#4A4E55!important;box-shadow:0 2px 8px rgba(28,29,31,.08)!important;',
+            'display:inline-flex!important;align-items:center;justify-content:center;font-size:11px!important;line-height:1;cursor:pointer!important;z-index:61;',
+            'transition:background-color .12s ease,color .12s ease,border-color .12s ease!important;transform:none!important;animation:none!important;touch-action:none;user-select:none}',
+            'html #unifiedRightRail #railSideDragHandle.rd-rail-arrow:hover{background:#F1FAFC!important;color:#0F5E75!important;border-color:#B9D7DE!important}',
+            'html #unifiedRightRail #railSideDragHandle.rd-rail-arrow:focus-visible{outline:2px solid #0F5E75;outline-offset:2px}',
+            'html #unifiedRightRail #railSideDragHandle.rd-rail-arrow::before,html #unifiedRightRail #railSideDragHandle.rd-rail-arrow::after{content:none!important;display:none!important}',
+            'html #unifiedRightRail #railSideDragHandle.rd-rail-arrow i{pointer-events:none}',
+            'html .container.right-sidebar-on-left #unifiedRightRail #railSideDragHandle.rd-rail-arrow{left:auto!important;right:-23px!important}',
+            /* Hide and show at once: no slide. */
+            'html body #unifiedRightRail.unified-right-rail{transition:none!important}'
+        ].join('');
+        function ensureRailArrowStyle() {
+            if (document.getElementById('rdRailArrowStyle')) return;
+            var st = document.createElement('style');
+            st.id = 'rdRailArrowStyle';
+            st.textContent = RAIL_ARROW_CSS;
+            (document.head || document.documentElement).appendChild(st);
+        }
+        function syncRailArrow() {
+            var rail = document.getElementById('unifiedRightRail');
+            var handle = document.getElementById('railSideDragHandle');
+            if (!rail || !handle) return;
+            var collapsed = rail.classList.contains('collapsed');
+            var container = document.querySelector('.container');
+            var onLeft = !!(container && container.classList.contains('right-sidebar-on-left'));
+            // Point the way the panel will go: away from the page to hide it, back in to show it.
+            var dir = collapsed ? (onLeft ? 'right' : 'left') : (onLeft ? 'left' : 'right');
+            if (handle.dataset.arrowDir !== dir) {
+                handle.dataset.arrowDir = dir;
+                handle.innerHTML = '<i class="fas fa-chevron-' + dir + '" aria-hidden="true"></i>';
+            }
+            var label = collapsed ? 'Show the side panel' : 'Hide the side panel';
+            handle.title = label + ' (drag to move it to the other side)';
+            handle.setAttribute('aria-label', label);
+            handle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        }
+        window.rdSyncRailArrow = syncRailArrow;
+        function toggleRailNow() {
+            try {
+                if (typeof window.toggleSidebarRight === 'function') window.toggleSidebarRight();
+                else if (typeof window.toggleUnifiedRightRail === 'function') window.toggleUnifiedRightRail();
+                else {
+                    var r = document.getElementById('unifiedRightRail');
+                    if (r) r.classList.toggle('collapsed');
+                }
+            } catch (_) {}
+            syncRailArrow();
+        }
         function ensureDragHandle() {
             var rail = document.getElementById('unifiedRightRail');
             if (!rail) return false;
             if (rail.querySelector('#railSideDragHandle')) return true;
+            ensureRailArrowStyle();
             var handle = document.createElement('div');
             handle.id = 'railSideDragHandle';
-            handle.className = 'rail-side-drag-handle';
-            handle.title = 'Click: hide / show — Double-click or drag: swap side (left / right) — Right-click: menu';
+            handle.className = 'rail-side-drag-handle rd-rail-arrow';
             handle.setAttribute('role', 'button');
-            handle.setAttribute('aria-label', 'Click to hide or show the side panel. Double-click or drag to move it left or right.');
-            handle.innerHTML = '<span class="rail-side-drag-grip" aria-hidden="true"></span>';
+            handle.tabIndex = 0;
             rail.appendChild(handle);
             wireDrag(handle);
+            syncRailArrow();
+            // Keep the arrow right however the panel gets hidden or shown.
+            try {
+                new MutationObserver(syncRailArrow).observe(rail, { attributes: true, attributeFilter: ['class'] });
+            } catch (_) {}
             return true;
         }
         function wireDrag(handle) {
@@ -1108,13 +1163,16 @@
                 dragging = true;
                 pointerId = e.pointerId;
                 try { handle.setPointerCapture(pointerId); } catch (_) {}
+                e.preventDefault();
+            }
+            function startGhost(x, y) {
+                if (ghost) return;
                 ghost = document.createElement('div');
                 ghost.className = 'rail-side-drag-ghost';
                 ghost.textContent = 'Drop on left or right side';
                 document.body.appendChild(ghost);
-                moveGhost(e.clientX, e.clientY);
+                moveGhost(x, y);
                 document.body.classList.add('rail-side-dragging');
-                e.preventDefault();
             }
             function moveGhost(x, y) {
                 if (!ghost) return;
@@ -1126,8 +1184,11 @@
             }
             function onMove(e) {
                 if (!dragging) return;
-                if (Math.abs(e.clientX - downX) > 4 || Math.abs(e.clientY - downY) > 4) moved = true;
-                moveGhost(e.clientX, e.clientY);
+                if (!moved && (Math.abs(e.clientX - downX) > 6 || Math.abs(e.clientY - downY) > 6)) {
+                    moved = true;
+                    startGhost(e.clientX, e.clientY);
+                }
+                if (moved) moveGhost(e.clientX, e.clientY);
             }
             function onUp(e) {
                 if (!dragging) return;
@@ -1138,19 +1199,8 @@
                 ghost = null;
                 document.body.classList.remove('rail-side-dragging');
                 if (!moved) {
-                    // Tap (no drag): toggle hide/show. Defer to disambiguate from a double-click.
-                    if (handle.__tapTimer) { clearTimeout(handle.__tapTimer); handle.__tapTimer = null; }
-                    handle.__tapTimer = setTimeout(function() {
-                        handle.__tapTimer = null;
-                        try {
-                            if (typeof window.toggleSidebarRight === 'function') window.toggleSidebarRight();
-                            else if (typeof window.toggleUnifiedRightRail === 'function') window.toggleUnifiedRightRail();
-                            else {
-                                var r = document.getElementById('unifiedRightRail');
-                                if (r) r.classList.toggle('collapsed');
-                            }
-                        } catch (_) {}
-                    }, 280);
+                    // Click (no drag): hide or show right away.
+                    toggleRailNow();
                     return;
                 }
                 setSide(e.clientX < window.innerWidth / 2 ? 'left' : 'right');
@@ -1167,13 +1217,16 @@
             handle.addEventListener('pointercancel', onCancel);
             handle.addEventListener('click', function(e){ e.stopPropagation(); e.preventDefault(); });
 
-            // Double-click: flip between left and right
+            // Each click toggles on its own, so a double-click doesn't also swap sides (drag or right-click for that).
             handle.addEventListener('dblclick', function(e) {
                 e.preventDefault();
                 e.stopPropagation();
-                if (handle.__tapTimer) { clearTimeout(handle.__tapTimer); handle.__tapTimer = null; }
-                var cur = getSavedSide();
-                setSide(cur === 'left' ? 'right' : 'left');
+            });
+            handle.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                    e.preventDefault();
+                    toggleRailNow();
+                }
             });
 
             // Right-click: show 3-option context menu
@@ -108035,24 +108088,14 @@ console.log('? Global functions exported to window object');
         if (typeof updateToggleButtons === 'function') {
             try { updateToggleButtons(); } catch (_) {}
         }
-        // Reward bounce on the divider handle once the slide animation finishes.
-        try {
-            const handle = rail.querySelector('.rail-divider-toggle');
-            if (handle) {
-                handle.classList.remove('rd-just-toggled');
-                // Force reflow so re-adding the class restarts the animation.
-                void handle.offsetWidth;
-                setTimeout(function() {
-                    handle.classList.add('rd-just-toggled');
-                    setTimeout(function() { handle.classList.remove('rd-just-toggled'); }, 600);
-                }, 280);
-            }
-        } catch (_) {}
-        // Re-render calendar and notify responsive content after CSS transition (280ms)
-        setTimeout(function() {
+        try { if (typeof window.rdSyncRailArrow === 'function') window.rdSyncRailArrow(); } catch (_) {}
+        // The panel hides/shows at once, so let the calendar and other content fit the new width on the next frame.
+        const refit = function() {
             try { window.dispatchEvent(new Event('resize')); } catch (_) {}
             try { if (window.calendarInstance) window.calendarInstance.render(); } catch (_) {}
-        }, 300);
+        };
+        if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(refit);
+        else setTimeout(refit, 0);
     }
 
     function toggleRailCollapsed() {
