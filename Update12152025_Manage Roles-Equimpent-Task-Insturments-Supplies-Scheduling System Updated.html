@@ -849,7 +849,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-voice-server-v231';
+                const buildVersion = '20261201-forms-v232';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -876,6 +876,7 @@
                 'attendance',
                 'duties',
                 'requests',
+                'patient-forms',
                 'calendar',
                 'equipment',
                 'supplies',
@@ -1597,7 +1598,73 @@
     <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="reform-ux.css?v=20261125-ux8">
+    <link rel="stylesheet" href="forms-builder.css?v=20261201-forms-v232">
     <script src="reform-ux.js?v=20261125-ux8" defer></script>
+    <script src="forms-render.js?v=20261201-forms-v232" defer></script>
+    <script src="forms-templates.js?v=20261201-forms-v232" defer></script>
+    <script src="forms-qr.js?v=20261201-forms-v232" defer></script>
+    <script src="forms-builder.js?v=20261201-forms-v232" defer></script>
+    <script>
+    /* Patient Forms page: connects the app (permissions, office details, old Stationary designs) to the builder. */
+    (function () {
+        function can(perm, level) {
+            try { return typeof window.hasPermission === 'function' ? !!window.hasPermission('patient_forms', perm, level || 'full') : true; } catch (_) { return true; }
+        }
+        function perms() {
+            return { view: can('view', 'readonly'), edit: can('edit'), send: can('send'), answers: can('view_answers', 'readonly'), del: can('delete') };
+        }
+        function office() {
+            var clinics = (window.masterData && Array.isArray(window.masterData.clinics)) ? window.masterData.clinics : [];
+            var picked = null;
+            try {
+                var meta = typeof getSelectedClinicMetadata === 'function' ? getSelectedClinicMetadata() : null;
+                if (meta && meta.selectedClinicName) picked = clinics.filter(function (c) { return String(c.name || c.Name || '').trim() === meta.selectedClinicName; })[0] || null;
+            } catch (_) {}
+            var c = picked || clinics.filter(function (x) { return x && x.isActive !== false && x.IsActive !== false; })[0] || clinics[0] || {};
+            var g = function () { for (var i = 0; i < arguments.length; i++) { var v = c[arguments[i]]; if (v != null && String(v).trim()) return String(v).trim(); } return ''; };
+            var cityLine = [g('city', 'City'), [g('state', 'State'), g('zipCode', 'ZipCode', 'zip')].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+            var line = [g('address', 'Address'), cityLine, g('phone', 'Phone', 'mainPhone', 'MainPhone'), g('email', 'Email')].filter(Boolean).join(' · ');
+            var name = g('name', 'Name', 'officeName') || String(localStorage.getItem('appCompanyName') || '').trim();
+            return { name: name, line: line };
+        }
+        // Designs from the old Stationary page: this browser's copy, and (original office only) the old server list.
+        function legacy() {
+            var list = [];
+            try { var local = JSON.parse(localStorage.getItem('stationaryFormTemplatesV1') || '[]'); if (Array.isArray(local)) list = list.concat(local); } catch (_) {}
+            var officeKey = localStorage.getItem('rdOfficeKey') || 'house';
+            if (officeKey !== 'house') return Promise.resolve(list);
+            return fetch('/api/stationary', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : []; }).then(function (rows) {
+                return list.concat((Array.isArray(rows) ? rows : []).map(function (row) {
+                    var elements = row.elements;
+                    if (typeof elements === 'string') { try { elements = JSON.parse(elements); } catch (_) { elements = []; } }
+                    return { name: row.name, headerLine1: row.headerLine1, headerLine2: row.headerLine2, footerText: row.footerText, elements: elements };
+                }));
+            }).catch(function () { return list; });
+        }
+        window.rdMountPatientForms = function () {
+            var host = document.getElementById('patientFormsHost');
+            if (!host) return;
+            if (!window.RDFormsBuilder) { setTimeout(window.rdMountPatientForms, 200); return; }
+            var p = perms();
+            if (!p.view) {
+                host.innerHTML = '<div style="padding:24px;color:#5B5F66">You don’t have access to Patient Forms. Ask an admin to turn it on in Manage Permissions.</div>';
+                return;
+            }
+            window.RDFormsBuilder.mount(host, {
+                can: p, office: office, legacy: legacy, officeKey: localStorage.getItem('rdOfficeKey') || 'house',
+                notify: function (m, t) { if (typeof window.showNotification === 'function') window.showNotification(m, t); }
+            });
+        };
+        window.rdUpdatePatientFormsNav = function () {
+            var item = document.getElementById('patientFormsNavItem');
+            if (item) item.style.display = can('view', 'readonly') ? '' : 'none';
+        };
+    })();
+    </script>
+    <style>
+        #view-patient-forms .rd-patient-forms-host { padding: 12px 14px; }
+        #view-patient-forms .rfb { height: calc(100vh - 96px); }
+    </style>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
     <script>
         // Safe localStorage JSON parsing (prevents app breakage when a stored value is malformed OR wrong-shaped)
@@ -1976,6 +2043,10 @@
                         <i class="fas fa-paper-plane"></i>
                         <span>Requests</span>
                         <span class="nav-badge" id="requestsNavBadge">0</span>
+                    </a>
+                    <a href="#" class="nav-item" id="patientFormsNavItem" onclick="if(window.switchContentView){window.switchContentView('patient-forms', event); return false;}">
+                        <i class="fas fa-file-signature"></i>
+                        <span>Patient Forms</span>
                     </a>
                     <a href="#" class="nav-item" onclick="if(window.switchContentView){window.switchContentView('projects', event); return false;}">
                         <i class="fas fa-project-diagram"></i>
@@ -4703,9 +4774,9 @@
                                     <i class="fas fa-address-book"></i>
                                     <span>Rolodex</span>
                                 </a>
-                                <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                    <i class="fas fa-pencil-ruler"></i>
-                                    <span>Stationary</span>
+                                <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                    <i class="fas fa-file-signature"></i>
+                                    <span>Patient Forms</span>
                                 </a>
                                 <a href="#" class="nav-item" onclick="openChat(); return false;" style="position: relative;">
                                     <i class="fas fa-comments"></i>
@@ -5437,9 +5508,9 @@
                                 <i class="fas fa-address-book"></i>
                                 <span>Rolodex</span>
                             </a>
-                            <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                <i class="fas fa-pencil-ruler"></i>
-                                <span>Stationary</span>
+                            <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                <i class="fas fa-file-signature"></i>
+                                <span>Patient Forms</span>
                             </a>
                             <a href="#" class="nav-item chat-nav-item" onclick="openChat(); return false;" style="position: relative; background: linear-gradient(135deg, rgba(6, 182, 212, 0.15), rgba(8, 145, 178, 0.1)); border: 1px solid rgba(6, 182, 212, 0.4); border-radius: 8px; margin-top: 0.5rem;">
                                 <i class="fas fa-comments" style="color: #06b6d4;"></i>
@@ -5789,9 +5860,9 @@
                                         <i class="fas fa-address-book"></i>
                                         <span>Rolodex</span>
                                     </a>
-                                    <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                        <i class="fas fa-pencil-ruler"></i>
-                                        <span>Stationary</span>
+                                    <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                        <i class="fas fa-file-signature"></i>
+                                        <span>Patient Forms</span>
                                     </a>
                                     <a href="#" class="nav-item" onclick="openChat(); return false;" style="position: relative;">
                                         <i class="fas fa-comments"></i>
@@ -6008,9 +6079,9 @@
                                         <i class="fas fa-address-book"></i>
                                         <span>Rolodex</span>
                                     </a>
-                                    <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                        <i class="fas fa-pencil-ruler"></i>
-                                        <span>Stationary</span>
+                                    <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                        <i class="fas fa-file-signature"></i>
+                                        <span>Patient Forms</span>
                                     </a>
                                     <a href="#" class="nav-item" onclick="openChat(); return false;" style="position: relative;">
                                         <i class="fas fa-comments"></i>
@@ -6253,9 +6324,9 @@
                                         <i class="fas fa-address-book"></i>
                                         <span>Rolodex</span>
                                     </a>
-                                    <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                        <i class="fas fa-pencil-ruler"></i>
-                                        <span>Stationary</span>
+                                    <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                        <i class="fas fa-file-signature"></i>
+                                        <span>Patient Forms</span>
                                     </a>
                                     <a href="#" class="nav-item" onclick="openChat(); return false;" style="position: relative;">
                                         <i class="fas fa-comments"></i>
@@ -6481,9 +6552,9 @@
                                         <i class="fas fa-address-book"></i>
                                         <span>Rolodex</span>
                                     </a>
-                                    <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                        <i class="fas fa-pencil-ruler"></i>
-                                        <span>Stationary</span>
+                                    <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                        <i class="fas fa-file-signature"></i>
+                                        <span>Patient Forms</span>
                                     </a>
                                     <a href="#" class="nav-item" onclick="openChat(); return false;" style="position: relative;">
                                         <i class="fas fa-comments"></i>
@@ -6746,9 +6817,9 @@
                                         <i class="fas fa-address-book"></i>
                                         <span>Rolodex</span>
                                     </a>
-                                    <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                        <i class="fas fa-pencil-ruler"></i>
-                                        <span>Stationary</span>
+                                    <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                        <i class="fas fa-file-signature"></i>
+                                        <span>Patient Forms</span>
                                     </a>
                                     <a href="#" class="nav-item" onclick="openChat(); return false;" style="position: relative;">
                                         <i class="fas fa-comments"></i>
@@ -7064,9 +7135,9 @@
                                     <i class="fas fa-address-book"></i>
                                     <span>Rolodex</span>
                                 </a>
-                                <a href="#" class="nav-item" onclick="switchContentView('stationary', event); return false;">
-                                    <i class="fas fa-pencil-ruler"></i>
-                                    <span>Stationary</span>
+                                <a href="#" class="nav-item" onclick="switchContentView('patient-forms', event); return false;">
+                                    <i class="fas fa-file-signature"></i>
+                                    <span>Patient Forms</span>
                                 </a>
                                 <a href="#" class="nav-item" onclick="openChat(); return false;" style="position: relative;">
                                     <i class="fas fa-comments"></i>
@@ -9756,115 +9827,9 @@
     </div>
 
     <!-- Stationary View -->
-    <div class="content-view" id="view-stationary" style="display: none;">
-        <div class="dashboard-grid">
-            <div class="main-content" style="padding: 1rem;">
-                <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 0.9rem;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem; margin-bottom:0.65rem;">
-                        <h2 style="margin: 0; color: var(--text-primary); display:flex; align-items:center; gap:0.45rem;"><i class="fas fa-pencil-ruler" style="color: var(--accent-primary);"></i> Stationary Form Builder</h2>
-                        <div class="attendance-note">Create printable office forms with clinic header/footer and custom fields.</div>
-                    </div>
-
-                    <div class="attendance-tabs" style="margin-top:0; margin-bottom:0.75rem;">
-                        <div class="attendance-input-row" style="grid-template-columns:minmax(220px, 1.4fr) minmax(180px, 1fr); margin:0; flex:1;">
-                            <div>
-                                <label style="font-size:0.72rem; color:var(--text-secondary);">Template</label>
-                                <select id="stationaryTemplateSelect"></select>
-                            </div>
-                            <div>
-                                <label style="font-size:0.72rem; color:var(--text-secondary);">Template Name</label>
-                                <input id="stationaryTemplateName" type="text" placeholder="Patient Consent Form">
-                            </div>
-                        </div>
-                        <div class="attendance-btn-row" style="margin-top:0;">
-                            <button class="btn-secondary" type="button" id="stationaryNewTemplateBtn" onclick="return (window.handleStationaryNewTemplate ? window.handleStationaryNewTemplate(event) : false);"><i class="fas fa-file"></i> New</button>
-                            <button class="btn-primary" type="button" id="stationarySaveTemplateBtn" onclick="return (window.handleStationarySaveTemplate ? window.handleStationarySaveTemplate(event) : false);"><i class="fas fa-save"></i> Save</button>
-                            <button class="btn-secondary" type="button" id="stationaryDeleteTemplateBtn" onclick="return (window.handleStationaryDeleteTemplate ? window.handleStationaryDeleteTemplate(event) : false);"><i class="fas fa-trash"></i> Delete</button>
-                            <button class="btn-secondary" type="button" id="stationaryPrintBtn" onclick="return (window.handleStationaryPrint ? window.handleStationaryPrint(event) : false);"><i class="fas fa-print"></i> Print</button>
-                            <button class="btn-secondary" type="button" id="stationaryExportPdfBtn" onclick="return (window.handleStationaryExportPdf ? window.handleStationaryExportPdf(event) : false);"><i class="fas fa-file-pdf"></i> PDF</button>
-                        </div>
-                    </div>
-
-                    <div class="attendance-grid" style="grid-template-columns:minmax(260px, 0.95fr) minmax(560px, 2fr); margin-top:0; gap:0.75rem; align-items:start;">
-                        <div class="attendance-card" style="padding:0.7rem;">
-                            <h3 style="font-size:0.88rem; margin-bottom:0.45rem;"><i class="fas fa-sliders-h"></i> Form Controls</h3>
-
-                            <div class="attendance-btn-row" style="margin-top:0; margin-bottom:0.5rem;">
-                                <button class="btn-primary" type="button" id="stationaryAddTextBtn" onclick="return (window.handleStationaryAddText ? window.handleStationaryAddText(event) : false);"><i class="fas fa-font"></i> Add Text Box</button>
-                                <button class="btn-secondary" type="button" id="stationaryAddSignatureBtn" onclick="return (window.handleStationaryAddSignature ? window.handleStationaryAddSignature(event) : false);"><i class="fas fa-signature"></i> Add Signature</button>
-                            </div>
-
-                            <div class="attendance-input-row" style="grid-template-columns:1fr 1fr;">
-                                <div>
-                                    <label>Font</label>
-                                    <select id="stationaryFontFamily">
-                                        <option value="Arial, sans-serif">Arial</option>
-                                        <option value="'Times New Roman', serif">Times New Roman</option>
-                                        <option value="'Calibri', sans-serif">Calibri</option>
-                                        <option value="'Georgia', serif">Georgia</option>
-                                        <option value="'Verdana', sans-serif">Verdana</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label>Font Size</label>
-                                    <input id="stationaryFontSize" type="number" min="8" max="64" step="1" value="14">
-                                </div>
-                                <div>
-                                    <label>Font Color</label>
-                                    <input id="stationaryFontColor" type="color" value="#1f2937">
-                                </div>
-                                <div>
-                                    <label>Alignment</label>
-                                    <select id="stationaryAlign">
-                                        <option value="left">Left</option>
-                                        <option value="center">Center</option>
-                                        <option value="right">Right</option>
-                                    </select>
-                                </div>
-                            </div>
-
-                            <div class="attendance-btn-row" style="margin-top:0.1rem; margin-bottom:0.55rem;">
-                                <button class="btn-secondary" type="button" id="stationaryBoldBtn" onclick="return (window.handleStationaryToggleBold ? window.handleStationaryToggleBold(event) : false);"><i class="fas fa-bold"></i></button>
-                                <button class="btn-secondary" type="button" id="stationaryItalicBtn" onclick="return (window.handleStationaryToggleItalic ? window.handleStationaryToggleItalic(event) : false);"><i class="fas fa-italic"></i></button>
-                                <button class="btn-secondary" type="button" id="stationaryUnderlineBtn" onclick="return (window.handleStationaryToggleUnderline ? window.handleStationaryToggleUnderline(event) : false);"><i class="fas fa-underline"></i></button>
-                            </div>
-
-                            <div class="attendance-input-row" style="grid-template-columns:1fr;">
-                                <div>
-                                    <label>Clinic Header Line 1</label>
-                                    <input id="stationaryHeaderLine1" type="text" placeholder="Reform Dentistry">
-                                </div>
-                                <div>
-                                    <label>Clinic Header Line 2</label>
-                                    <input id="stationaryHeaderLine2" type="text" placeholder="Address • Phone • Email">
-                                </div>
-                                <div>
-                                    <label>Footer Text</label>
-                                    <input id="stationaryFooterText" type="text" placeholder="Confidential form - clinic copy">
-                                </div>
-                            </div>
-
-                            <div class="attendance-note" style="margin-top:0.4rem;">Tip: click any field to edit, drag the top grip to move, and drag the bottom-right corner to resize.</div>
-                        </div>
-
-                        <div class="attendance-card" style="padding:0.7rem;">
-                            <h3 style="font-size:0.88rem; margin-bottom:0.45rem;"><i class="fas fa-file-alt"></i> Form Preview</h3>
-                            <div id="stationaryCanvasViewport" style="background:var(--bg-secondary); border:1px solid var(--border-color); border-radius:10px; padding:0.8rem; overflow:auto; max-height:70vh;">
-                                <div id="stationaryCanvasPage" style="width:794px; min-height:1123px; margin:0 auto; background:#fff; color:#111827; border:1px solid #d1d5db; position:relative; box-shadow:0 8px 24px rgba(0,0,0,0.08);">
-                                    <div id="stationaryPageHeader" style="padding:26px 30px 10px 30px; border-bottom:1px solid #d1d5db; text-align:center;">
-                                        <div id="stationaryPageHeaderLine1" style="font-size:20px; font-weight:700; line-height:1.25;">Reform Dentistry</div>
-                                        <div id="stationaryPageHeaderLine2" style="font-size:12px; color:#4b5563; line-height:1.4; margin-top:4px;">Address • Phone • Email</div>
-                                    </div>
-                                    <div id="stationaryCanvasBody" style="position:relative; min-height:900px; padding:14px 20px 70px 20px;"></div>
-                                    <div id="stationaryPageFooter" style="position:absolute; left:0; right:0; bottom:0; border-top:1px solid #d1d5db; padding:8px 20px; font-size:11px; color:#6b7280; text-align:center;">Confidential form - clinic copy</div>
-                                </div>
-                            </div>
-                            <div class="attendance-note" style="margin-top:0.45rem;">A4 layout preview. Prints with header and footer.</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
+    <div class="content-view" id="view-stationary" style="display: none;"></div>
+    <div class="content-view" id="view-patient-forms" style="display: none;">
+        <div id="patientFormsHost" class="rd-patient-forms-host"></div>
     </div>
 
     <script>
@@ -13652,6 +13617,18 @@
                     move_events: { label: "Move Anyone's Events", description: "Drag any office event or item to another column or time, not only the ones you created" }
                 }
             },
+            patient_forms: {
+                label: 'Patient Forms',
+                icon: 'fa-file-signature',
+                color: '#0F5E75',
+                permissions: {
+                    view: { label: 'View Forms', description: 'Open Patient Forms and see the form designs' },
+                    edit: { label: 'Design Forms', description: 'Add, change and delete form designs' },
+                    send: { label: 'Send to Patients', description: 'Make private links for patients, make new links, cancel links' },
+                    view_answers: { label: 'See Patient Answers', description: 'Open, print and mark reviewed the forms patients sent back' },
+                    delete: { label: 'Delete Patient Answers', description: 'Delete forms sent to patients and their answers' }
+                }
+            },
             reports: {
                 label: 'Reports',
                 icon: 'fa-chart-bar',
@@ -13691,7 +13668,8 @@
                 password_manager: { edit: 'full', export: 'full' },
                 reports: { view: 'full', export: 'full' },
                 supplies: { create: 'full' },
-                calendar: { manage_layouts: 'hidden', move_events: 'full' }
+                calendar: { manage_layouts: 'hidden', move_events: 'full' },
+                patient_forms: { edit: 'full', send: 'full' }
             },
             user: {
                 instruments: { view: 'readonly' },
@@ -13699,7 +13677,8 @@
                 utilities: { view: 'readonly' },
                 teams: { view: 'readonly' },
                 vendors: { view: 'readonly' },
-                tasks: { create: 'full', edit: 'full', delete: 'full', assign: 'full' }
+                tasks: { create: 'full', edit: 'full', delete: 'full', assign: 'full' },
+                patient_forms: { view: 'readonly', send: 'full', view_answers: 'full' }
             }
         };
 
@@ -14619,6 +14598,7 @@
             root.setAttribute('data-role', userRole || 'user');
             // Manage gears (types, categories, roles...) follow the signed-in role.
             try { if (typeof updateCategoryGearVisibility === 'function') updateCategoryGearVisibility(); } catch (_) {}
+            try { if (typeof window.rdUpdatePatientFormsNav === 'function') window.rdUpdatePatientFormsNav(); } catch (_) {}
             if (typeof renderDashboardLanding === 'function') renderDashboardLanding();
             
             const masterSettingsMenuItem = document.getElementById('masterSettingsMenuItem');
@@ -71877,6 +71857,11 @@ window.initializeCalendar = initializeCalendar;
                 // Initialize stationary form builder on demand
                 if (viewName === 'stationary' && typeof initializeStationaryBuilder === 'function') {
                     initializeStationaryBuilder();
+                }
+
+                // Patient Forms
+                if (viewName === 'patient-forms' && typeof window.rdMountPatientForms === 'function') {
+                    window.rdMountPatientForms();
                 }
 
                 // Initialize manage-tasks view on demand
