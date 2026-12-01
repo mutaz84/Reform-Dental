@@ -345,7 +345,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-refresh-rate-v224';
+                const buildVersion = '20261201-gears-v225';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -12561,7 +12561,8 @@
 
                 if (typeof refreshCurrentSessionPermissionsFromAPI === 'function') {
                     Promise.resolve(refreshCurrentSessionPermissionsFromAPI(normalizedSessionUser))
-                        .catch((error) => console.warn('Unable to refresh current session permissions:', error));
+                        .catch((error) => console.warn('Unable to refresh current session permissions:', error))
+                        .finally(() => { try { if (typeof updateCategoryGearVisibility === 'function') updateCategoryGearVisibility(); } catch (_) {} });
                 }
 
                 // Enforce clinic scoping based on the logged-in user's assigned office
@@ -14051,10 +14052,12 @@
         // Update UI based on user role and permissions
         function updateUIForRole() {
             const userRole = localStorage.getItem('userRole');
-            
+
             // Set data-role attribute on HTML element for CSS-based hiding
             const root = document.documentElement;
             root.setAttribute('data-role', userRole || 'user');
+            // Manage gears (types, categories, roles...) follow the signed-in role.
+            try { if (typeof updateCategoryGearVisibility === 'function') updateCategoryGearVisibility(); } catch (_) {}
             if (typeof renderDashboardLanding === 'function') renderDashboardLanding();
             
             const masterSettingsMenuItem = document.getElementById('masterSettingsMenuItem');
@@ -80245,6 +80248,21 @@ window.addEventListener('load', function() {
                 if (rolesModal) {
                     rolesModal.removeAttribute('data-return-to-edit-user');
                     rolesModal.removeAttribute('data-return-to-add-user');
+                    rolesModal.removeAttribute('data-return-to-edit-user-modal');
+                }
+
+                const editUserModal = document.getElementById('editUserModal');
+                const isEditUserContext = !isAddUserContext && !!(editUserModal && getComputedStyle(editUserModal).display !== 'none');
+                if (isEditUserContext) {
+                    editUserModal.dataset.parkedDisplay = editUserModal.style.display || 'flex';
+                    editUserModal.dataset.parkedJobRole = String(document.getElementById('editJobRole')?.value || '');
+                    editUserModal.style.display = 'none';
+                    if (rolesModal) rolesModal.setAttribute('data-return-to-edit-user-modal', 'true');
+                    // Mark it as opened from a user form even if the Roles page is already showing,
+                    // so saving a role comes back here instead of reloading the page.
+                    if (typeof normalizeRolesManagementCloseBehavior === 'function') normalizeRolesManagementCloseBehavior(true);
+                    openRolesManagement(true);
+                    return;
                 }
 
                 if (isAddUserContext) {
@@ -80264,6 +80282,8 @@ window.addEventListener('load', function() {
                     if (typeof setTopTabsCreateUserVisibility === 'function') {
                         setTopTabsCreateUserVisibility(false);
                     }
+                    // Same as above: come back to the form after saving a role, even if Roles was already open.
+                    if (typeof normalizeRolesManagementCloseBehavior === 'function') normalizeRolesManagementCloseBehavior(true);
                 }
 
                 openRolesManagement(true);
@@ -80921,24 +80941,39 @@ window.addEventListener('load', function() {
 
             const returnToEditUsername = modal ? String(modal.getAttribute('data-return-to-edit-user') || '').trim() : '';
             const returnToAddUser = !!(modal && modal.getAttribute('data-return-to-add-user') === 'true');
+            const returnToEditUserModal = !!(modal && modal.getAttribute('data-return-to-edit-user-modal') === 'true');
 
             if (modal) {
                 modal.style.display = 'none';
                 modal.style.zIndex = '10001'; // Reset to default z-index
                 modal.removeAttribute('data-return-to-edit-user');
                 modal.removeAttribute('data-return-to-add-user');
+                modal.removeAttribute('data-return-to-edit-user-modal');
             }
             normalizeRolesManagementCloseBehavior(false);
             if (typeof window.urrSetActiveTab === 'function') {
                 window.urrSetActiveTab('manager');
             }
-            // Refresh roles in user creation form
-            syncRolesFromAPI().then(() => {
+            // Refresh roles in user creation form (and come back even if the refresh fails)
+            Promise.resolve(syncRolesFromAPI()).catch(() => false).then(() => {
                 if (typeof populateRoleDropdowns === 'function') {
                     populateRoleDropdowns();
                 }
                 if (typeof populateRoleTypeDropdown === 'function') {
                     populateRoleTypeDropdown();
+                }
+
+                if (returnToEditUserModal) {
+                    const editModal = document.getElementById('editUserModal');
+                    const jobRole = document.getElementById('editJobRole');
+                    if (editModal) {
+                        const keep = editModal.dataset.parkedJobRole || '';
+                        if (jobRole && keep && [...jobRole.options].some((o) => o.value === keep)) jobRole.value = keep;
+                        editModal.style.display = editModal.dataset.parkedDisplay || 'flex';
+                        delete editModal.dataset.parkedDisplay;
+                        delete editModal.dataset.parkedJobRole;
+                    }
+                    return;
                 }
 
                 if (returnToEditUsername && typeof openEditUserModal === 'function') {
@@ -94704,9 +94739,14 @@ document.addEventListener('keydown', function(e) {
                         </div>
                         <div class="form-group" style="margin-bottom: 0;">
                             <label for="editJobRole">Job Role</label>
-                            <select id="editJobRole" style="width: 100%; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary);">
-                                <option value="">--Select Role--</option>
-                            </select>
+                            <div style="display: flex; gap: 0.5rem; align-items: center;">
+                                <select id="editJobRole" style="flex: 1; min-width: 0; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary);">
+                                    <option value="">--Select Role--</option>
+                                </select>
+                                <button type="button" onclick="openRolesPageDirect(event); return false;" class="category-gear-btn" style="background: none; border: none; color: var(--text-tertiary); cursor: pointer; font-size: 0.85rem; padding: 0;" title="Manage Job Roles">
+                                    <i class="fas fa-cog"></i>
+                                </button>
+                            </div>
                         </div>
                         <div class="form-group" style="margin-bottom: 0;">
                             <label for="editDepartment">Department</label>
