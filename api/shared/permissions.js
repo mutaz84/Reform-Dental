@@ -26,6 +26,7 @@ const CATALOG = {
     teams: ['view', 'create', 'edit', 'delete'],
     calendar: ['manage_layouts', 'move_events'],
     insights: ['chat'],
+    patient_forms: ['view', 'edit', 'send', 'view_answers', 'delete'],
     reports: ['view', 'export'],
     system: ['reset_data', 'manage_settings']
 };
@@ -43,7 +44,8 @@ const OVERRIDES = {
         reports: { view: 'full', export: 'full' },
         supplies: { create: 'full' },
         calendar: { manage_layouts: 'hidden', move_events: 'full' },
-        insights: { chat: 'full' }
+        insights: { chat: 'full' },
+        patient_forms: { edit: 'full', send: 'full' }
     },
     user: {
         instruments: { view: 'readonly' },
@@ -51,7 +53,9 @@ const OVERRIDES = {
         utilities: { view: 'readonly' },
         teams: { view: 'readonly' },
         vendors: { view: 'readonly' },
-        tasks: { create: 'full', edit: 'full', delete: 'full', assign: 'full' }
+        tasks: { create: 'full', edit: 'full', delete: 'full', assign: 'full' },
+        // Front desk staff send intake forms and read what patients filled in.
+        patient_forms: { view: 'readonly', send: 'full', view_answers: 'full' }
     }
 };
 
