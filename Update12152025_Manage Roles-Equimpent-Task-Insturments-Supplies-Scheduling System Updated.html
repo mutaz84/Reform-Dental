@@ -383,6 +383,298 @@
             };
         })();
 
+        /* Office records: procedures, instrument service tickets, the assignment archive log and the
+           task activity log used to live only in the browser where they were made. Now the server
+           keeps them per office (api/office-records), one record at a time, and this browser keeps
+           a copy. Each feature registers in window.__rdOfficeRecordRegistry[kind]:
+             read()       -> this browser's items      idOf(item) -> the item's id
+             apply(items) -> take the server's items (without disturbing anything open for editing)
+           and calls rdOfficeRecords.changed(kind) after saving. Only what changed since the last
+           sync is sent. If the server can't be reached the copy here is kept and sent later; if the
+           server refuses (read-only office, full), the person is told and the server's copy wins. */
+        (function () {
+            var KINDS = ['procedures', 'instrument-tickets', 'assignment-log', 'task-activity'];
+            var LABELS = { 'procedures': 'procedures', 'instrument-tickets': 'instrument service tickets', 'assignment-log': 'assignment log', 'task-activity': 'task activity' };
+            var queue = Promise.resolve();
+            var warned = {};
+
+            function entry(kind) { var r = window.__rdOfficeRecordRegistry || {}; return r[kind] || null; }
+            function base() {
+                try { return (typeof API_BASE_URL === 'string' && API_BASE_URL.trim()) ? API_BASE_URL.trim().replace(/\/$/, '') : '/api'; }
+                catch (_) { return '/api'; }
+            }
+            function office() { try { return localStorage.getItem('rdOfficeKey') || 'house'; } catch (_) { return 'house'; } }
+            function signedIn() { try { return !!localStorage.getItem('loggedInUser'); } catch (_) { return false; } }
+            function movedKey(kind) { return 'rdOfficeRecordsOnServer:' + office() + ':' + kind; }
+            function seenKey(kind) { return 'rdOfficeRecordsSeen:' + kind; }
+            function isMoved(kind) { try { return localStorage.getItem(movedKey(kind)) === '1'; } catch (_) { return false; } }
+            function readSeen(kind) { try { return JSON.parse(localStorage.getItem(seenKey(kind)) || '{}') || {}; } catch (_) { return {}; } }
+            function writeSeen(kind, seen) { try { localStorage.setItem(seenKey(kind), JSON.stringify(seen)); } catch (_) {} }
+            // Short fingerprint of a record, so this browser can tell what changed without keeping a second copy.
+            function hash(text) {
+                var h = 0x811c9dc5;
+                for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+                return h.toString(36) + '.' + text.length.toString(36);
+            }
+            function keyOf(e, item) {
+                var id = null;
+                try { id = e.idOf(item); } catch (_) { id = null; }
+                var k = String(id == null ? '' : id).replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 120);
+                return k || ('h' + hash(JSON.stringify(item)).replace(/[^A-Za-z0-9]/g, '')).slice(0, 120);
+            }
+            function current(e) { var items = []; try { items = e.read() || []; } catch (_) { items = []; } return Array.isArray(items) ? items.filter(Boolean) : []; }
+
+            function request(method, path, body) {
+                return fetch(base() + '/' + path, {
+                    method: method,
+                    cache: 'no-store',
+                    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+                    body: body ? JSON.stringify(body) : undefined
+                }).then(function (res) {
+                    if (!res.ok) {
+                        return res.json().catch(function () { return {}; }).then(function (b) {
+                            var err = new Error((b && b.error) || ('HTTP ' + res.status));
+                            err.status = res.status; err.code = b && b.code;
+                            throw err;
+                        });
+                    }
+                    return res.json().catch(function () { return null; });
+                });
+            }
+            function inChunks(list, size, send) {
+                var p = Promise.resolve();
+                for (var i = 0; i < list.length; i += size) {
+                    (function (part) { p = p.then(function () { return send(part); }); })(list.slice(i, i + size));
+                }
+                return p;
+            }
+            function put(kind, items) {
+                return inChunks(items, 100, function (part) {
+                    return request('PUT', 'office-records', { kind: kind, items: part.map(function (x) { return { key: x.key, data: x.data }; }) });
+                });
+            }
+            function remove(kind, keys) {
+                return inChunks(keys, 100, function (part) { return request('DELETE', 'office-records', { kind: kind, keys: part }); });
+            }
+            function fetchRecords(kind) {
+                return request('GET', 'office-records?kind=' + encodeURIComponent(kind)).then(function (data) { return Array.isArray(data) ? data : []; });
+            }
+            function permanent(err) { return !!err && (err.status === 400 || err.status === 403 || err.status === 409); }
+            function tell(kind, err) {
+                if (!err || err.status === 503 || err.status === 401) return; // not set up yet / signed out: keep quietly
+                var label = LABELS[kind] || kind;
+                var refused = permanent(err);
+                if (!refused) {
+                    if (warned[kind]) return;   // say "can't reach the server" once until it comes back
+                    warned[kind] = true;
+                }
+                var msg = refused
+                    ? 'The ' + label + ' change wasn’t saved: ' + err.message
+                    : 'Couldn’t reach the server; the ' + label + ' change is kept in this browser and will be sent again.';
+                try { if (typeof window.showNotification === 'function') window.showNotification(msg, refused ? 'error' : 'warning'); } catch (_) {}
+            }
+
+            // Send what changed here since the last sync.
+            function push(kind, e) {
+                var seen = readSeen(kind), have = {}, upserts = [];
+                current(e).forEach(function (item) {
+                    var k = keyOf(e, item);
+                    if (have[k]) return;
+                    have[k] = 1;
+                    var h = hash(JSON.stringify(item));
+                    if (seen[k] !== h) upserts.push({ key: k, data: item, h: h });
+                });
+                var removals = Object.keys(seen).filter(function (k) { return !have[k]; });
+                if (!upserts.length && !removals.length) return Promise.resolve(false);
+                return put(kind, upserts).then(function () { return remove(kind, removals); }).then(function () {
+                    warned[kind] = false;
+                    upserts.forEach(function (u) { seen[u.key] = u.h; });
+                    removals.forEach(function (k) { delete seen[k]; });
+                    writeSeen(kind, seen);
+                    return true;
+                });
+            }
+            function take(kind, e, records) {
+                var seen = {}, items = [];
+                records.forEach(function (r) {
+                    if (!r || !r.data || typeof r.data !== 'object') return;
+                    items.push(r.data);
+                    seen[r.key] = hash(JSON.stringify(r.data));
+                });
+                try { e.apply(items); } catch (_) {}
+                writeSeen(kind, seen);
+                return true;
+            }
+
+            function syncNow(kind) {
+                var e = entry(kind);
+                if (!e || !signedIn()) return Promise.resolve(false);
+                if (!isMoved(kind)) {
+                    // First time on this browser: send up what it has that the server doesn't, so nothing is lost.
+                    return fetchRecords(kind).then(function (records) {
+                        var have = {};
+                        records.forEach(function (r) { have[r.key] = 1; });
+                        var missing = current(e).map(function (item) { return { key: keyOf(e, item), data: item }; })
+                            .filter(function (x) { if (have[x.key]) return false; have[x.key] = 1; return true; });
+                        return put(kind, missing).then(function () {
+                            try { localStorage.setItem(movedKey(kind), '1'); } catch (_) {}
+                            return missing.length ? fetchRecords(kind) : records;
+                        });
+                    }).then(function (records) { return take(kind, e, records); });
+                }
+                return push(kind, e).then(function () { return fetchRecords(kind); }, function (err) {
+                    if (!permanent(err)) throw err;          // can't reach the server: keep this browser's copy
+                    tell(kind, err);
+                    return fetchRecords(kind);               // refused: the server's copy wins
+                }).then(function (records) { return take(kind, e, records); });
+            }
+
+            function enqueue(task) {
+                var run = queue.then(task, task);
+                queue = run.catch(function () {});
+                return run;
+            }
+
+            window.rdOfficeRecords = {
+                kinds: KINDS.slice(),
+                isOnServer: isMoved,
+                sync: function (kind) { return enqueue(function () { return syncNow(kind); }); },
+                syncAll: function () {
+                    return Promise.all(KINDS.map(function (k) {
+                        return enqueue(function () { return syncNow(k); }).catch(function () { return false; });
+                    })).then(function (r) { return r.every(Boolean); });
+                },
+                changed: function (kind) {
+                    var e = entry(kind);
+                    if (!e || !signedIn()) return Promise.resolve(false);
+                    return enqueue(function () {
+                        if (!isMoved(kind)) return syncNow(kind);
+                        return push(kind, e).catch(function (err) {
+                            tell(kind, err);
+                            if (!permanent(err)) return false;
+                            return fetchRecords(kind).then(function (records) { return take(kind, e, records); }).catch(function () { return false; });
+                        });
+                    });
+                }
+            };
+        })();
+
+        /* Office settings: summary dashboard widgets and formulas, schedule builder time slots and
+           attendance PIN settings used to live only in this browser. They're kept in the office's
+           settings on the server (api/settings stores each office's own copy). Each one registers
+           read() / write(value) in window.__rdOfficeSettingRegistry[key] and calls
+           rdOfficeSettings.changed(key) after saving. */
+        (function () {
+            var queue = Promise.resolve();
+            var lastLoad = 0;
+            var MIN_GAP_MS = 10 * 60 * 1000; // the settings answer is large; read it at most every 10 minutes
+            var WAIT_MS = 500;               // a burst of changes (dragging a widget) becomes one save
+            var timers = {}, waiters = {}, lastSaved = {}, warned = false;
+            function registry() { return window.__rdOfficeSettingRegistry || {}; }
+            function base() {
+                try { return (typeof API_BASE_URL === 'string' && API_BASE_URL.trim()) ? API_BASE_URL.trim().replace(/\/$/, '') : '/api'; }
+                catch (_) { return '/api'; }
+            }
+            function office() { try { return localStorage.getItem('rdOfficeKey') || 'house'; } catch (_) { return 'house'; } }
+            function signedIn() { try { return !!localStorage.getItem('loggedInUser'); } catch (_) { return false; } }
+            function movedKey(key) { return 'rdOfficeSettingOnServer:' + office() + ':' + key; }
+            // Set when a change is made here and cleared once the server has it, so a change made
+            // offline (or just before the tab closed) is sent on the next load instead of being overwritten.
+            function pendingKey(key) { return 'rdOfficeSettingPending:' + office() + ':' + key; }
+            function isPending(key) { try { return localStorage.getItem(pendingKey(key)) === '1'; } catch (_) { return false; } }
+            function setPending(key, on) { try { if (on) localStorage.setItem(pendingKey(key), '1'); else localStorage.removeItem(pendingKey(key)); } catch (_) {} }
+            function markMoved(key) { try { localStorage.setItem(movedKey(key), '1'); } catch (_) {} }
+            function text(v) { try { return JSON.stringify(v); } catch (_) { return ''; } }
+            function readLocal(item) { try { return item.read(); } catch (_) { return null; } }
+            function save(values) {
+                return fetch(base() + '/settings', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) })
+                    .then(function (res) { if (!res.ok) { var err = new Error('HTTP ' + res.status); err.status = res.status; throw err; } return true; });
+            }
+            function enqueue(task) {
+                var run = queue.then(task, task);
+                queue = run.catch(function () {});
+                return run;
+            }
+            function loadNow(force) {
+                if (!signedIn()) return Promise.resolve(false);
+                if (!force && Date.now() - lastLoad < MIN_GAP_MS) return Promise.resolve(true);
+                return fetch(base() + '/settings', { cache: 'no-store' }).then(function (res) {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json();
+                }).then(function (settings) {
+                    lastLoad = Date.now();
+                    var reg = registry(), uploads = {};
+                    Object.keys(reg).forEach(function (key) {
+                        var item = reg[key];
+                        var local = readLocal(item);
+                        if (isPending(key) && local != null) { uploads[key] = local; return; } // changed here, not sent yet
+                        var onServer = settings && Object.prototype.hasOwnProperty.call(settings, key) && settings[key] != null && settings[key] !== '';
+                        if (onServer) {
+                            lastSaved[key] = text(settings[key]);
+                            try { item.write(settings[key]); } catch (_) {}
+                            markMoved(key);
+                        } else if (localStorage.getItem(movedKey(key)) !== '1' && local != null) {
+                            uploads[key] = local;   // first time: send this browser's copy up
+                        }
+                    });
+                    var keys = Object.keys(uploads);
+                    if (!keys.length) return true;
+                    return save(uploads).then(function () {
+                        keys.forEach(function (k) { markMoved(k); setPending(k, false); lastSaved[k] = text(uploads[k]); });
+                        return true;
+                    });
+                });
+            }
+            function sendNow(key) {
+                var item = registry()[key];
+                if (!item || !signedIn()) return Promise.resolve(false);
+                var value = readLocal(item);
+                if (value == null) { setPending(key, false); return Promise.resolve(false); }
+                var body = text(value);
+                if (lastSaved[key] === body) { setPending(key, false); return Promise.resolve(true); } // the server already has it
+                var values = {}; values[key] = value;
+                return save(values).then(function () {
+                    lastSaved[key] = body;
+                    setPending(key, false);
+                    markMoved(key);
+                    warned = false;
+                    return true;
+                }).catch(function (err) {
+                    var refused = !!err && err.status === 403;
+                    try {
+                        if (typeof window.showNotification === 'function' && (refused || !warned)) {
+                            window.showNotification(refused
+                                ? 'That setting wasn’t saved: this office can’t make changes right now.'
+                                : 'Couldn’t save that setting to the server; it’s kept in this browser and will be sent again.', refused ? 'error' : 'warning');
+                        }
+                    } catch (_) {}
+                    if (!refused) { warned = true; return false; }
+                    // Refused: put the office's setting back.
+                    setPending(key, false);
+                    return loadNow(true).then(function () { return false; }, function () { return false; });
+                });
+            }
+            window.rdOfficeSettings = {
+                load: function (force) { return enqueue(function () { return loadNow(force); }); },
+                changed: function (key) {
+                    if (!registry()[key] || !signedIn()) return Promise.resolve(false);
+                    setPending(key, true);
+                    if (timers[key]) clearTimeout(timers[key]);
+                    return new Promise(function (resolve) {
+                        (waiters[key] = waiters[key] || []).push(resolve);
+                        timers[key] = setTimeout(function () {
+                            timers[key] = null;
+                            var done = waiters[key] || [];
+                            waiters[key] = [];
+                            enqueue(function () { return sendNow(key); }).then(function (ok) {
+                                done.forEach(function (r) { r(ok); });
+                            }, function () { done.forEach(function (r) { r(false); }); });
+                        }, WAIT_MS);
+                    });
+                }
+            };
+        })();
+
         /* Office access: the server decides whether an office is on a free trial, read-only or
            locked (api/shared/access.js). This shows a note at the top of every screen, a message
            when a change is refused, and the locked screen. */
@@ -557,7 +849,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-rail-arrow-v227';
+                const buildVersion = '20261201-office-records-v228';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -30188,11 +30480,24 @@
             if (window.masterData) {
                 window.masterData.timeSlots = normalized;
             }
+            const before = localStorage.getItem(RSB_TIME_SLOTS_STORAGE_KEY);
             try {
                 localStorage.setItem(RSB_TIME_SLOTS_STORAGE_KEY, JSON.stringify(normalized));
             } catch (_) {}
+            if (window.rdOfficeSettings && localStorage.getItem(RSB_TIME_SLOTS_STORAGE_KEY) !== before) window.rdOfficeSettings.changed(RSB_TIME_SLOTS_STORAGE_KEY);
             return normalized;
         }
+        (window.__rdOfficeSettingRegistry = window.__rdOfficeSettingRegistry || {})[RSB_TIME_SLOTS_STORAGE_KEY] = {
+            read: () => {
+                try { const raw = localStorage.getItem(RSB_TIME_SLOTS_STORAGE_KEY); const v = raw ? JSON.parse(raw) : null; return Array.isArray(v) && v.length ? v : null; } catch (_) { return null; }
+            },
+            write: (value) => {
+                if (!Array.isArray(value) || !value.length) return;
+                const normalized = rsbNormalizeTimeSlots(value);
+                try { localStorage.setItem(RSB_TIME_SLOTS_STORAGE_KEY, JSON.stringify(normalized)); } catch (_) {}
+                if (window.masterData) window.masterData.timeSlots = normalized;
+            }
+        };
 
         function rsbDefaultDateRanges() {
             const now = new Date();
@@ -52476,7 +52781,16 @@
             try { localStorage.setItem('instrumentServiceTickets', JSON.stringify(items)); } catch(e) {
                 if (typeof showNotification === 'function') showNotification('Storage full. Cannot save service tickets.', 'error');
             }
+            if (window.rdOfficeRecords) window.rdOfficeRecords.changed('instrument-tickets');
         }
+        (window.__rdOfficeRecordRegistry = window.__rdOfficeRecordRegistry || {})['instrument-tickets'] = {
+            read: () => loadInstrumentServiceTicketsRaw(),
+            idOf: (t) => t && t.id,
+            apply: (items) => {
+                try { localStorage.setItem('instrumentServiceTickets', JSON.stringify(items)); } catch (_) {}
+                try { if (document.getElementById('instrumentsPageList') && typeof renderInstrumentsPageList === 'function') renderInstrumentsPageList(); } catch (_) {}
+            }
+        };
 
         function getInstrumentServiceSummary(instrumentID = null) {
             const tickets = loadInstrumentServiceTickets();
@@ -78444,11 +78758,47 @@ const instrumentDatabase = {
 // Procedure Database - Load from localStorage (moved earlier in file)
 function saveProcedures() {
     localStorage.setItem('procedureDatabase', JSON.stringify(procedureDatabase));
+    if (window.rdOfficeRecords) window.rdOfficeRecords.changed('procedures');
 }
 
 let procedureDatabase = loadProcedures();
 let currentProcedure = null;
 let currentProcedureMode = 'new';
+
+(window.__rdOfficeRecordRegistry = window.__rdOfficeRecordRegistry || {}).procedures = {
+    // What was last saved (the editor changes the open procedure in place before Save).
+    read: () => {
+        try { const saved = JSON.parse(localStorage.getItem('procedureDatabase') || '[]'); return Array.isArray(saved) ? saved : []; }
+        catch (_) { return []; }
+    },
+    idOf: (p) => p && p.id,
+    // Update the list in place (other code holds it), leaving the procedure that's open alone.
+    apply: (items) => {
+        const editing = currentProcedure && currentProcedure.id ? String(currentProcedure.id) : null;
+        const incoming = new Map();
+        items.forEach((p) => {
+            if (!p || p.id == null) return;
+            if (p.createdDate) p.createdDate = new Date(p.createdDate);
+            incoming.set(String(p.id), p);
+        });
+        for (let i = procedureDatabase.length - 1; i >= 0; i--) {
+            const id = String(procedureDatabase[i] && procedureDatabase[i].id);
+            if (id !== editing && !incoming.has(id)) procedureDatabase.splice(i, 1);
+        }
+        incoming.forEach((p, id) => {
+            const idx = procedureDatabase.findIndex((x) => String(x && x.id) === id);
+            if (idx === -1) procedureDatabase.push(p);
+            else if (id !== editing) {
+                const target = procedureDatabase[idx];
+                Object.keys(target).forEach((k) => { delete target[k]; });
+                Object.assign(target, p);
+            }
+        });
+        // The saved copy is the server's; the open procedure's unsaved changes stay on screen until Save.
+        try { localStorage.setItem('procedureDatabase', JSON.stringify(items)); } catch (_) {}
+        try { if (typeof renderProceduresList === 'function') renderProceduresList(); } catch (_) {}
+    }
+};
 
 function initProceduresModule() {
     renderProceduresList();
@@ -87947,14 +88297,16 @@ window.addEventListener('load', function() {
         // Log Task Activity
         function logTaskActivity(type, title, description = '') {
             const activity = {
-                id: 'act-' + Date.now(),
+                id: 'act-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
                 type: type,
                 title: title,
                 description: description,
                 timestamp: new Date().toISOString(),
-                user: 'current-user'
+                user: String(localStorage.getItem('userName') || localStorage.getItem('loggedInUser') || 'Someone')
             };
-            
+
+            window.taskHubState = window.taskHubState || {};
+            if (!Array.isArray(window.taskHubState.activityLog)) window.taskHubState.activityLog = [];
             window.taskHubState.activityLog.unshift(activity);
             
             // Keep only last 200 activities
@@ -87963,7 +88315,23 @@ window.addEventListener('load', function() {
             }
             
             localStorage.setItem('taskActivityLog', JSON.stringify(window.taskHubState.activityLog));
+            if (window.rdOfficeRecords) window.rdOfficeRecords.changed('task-activity');
         }
+        (window.__rdOfficeRecordRegistry = window.__rdOfficeRecordRegistry || {})['task-activity'] = {
+            read: () => {
+                const inMemory = window.taskHubState && Array.isArray(window.taskHubState.activityLog) ? window.taskHubState.activityLog : null;
+                if (inMemory) return inMemory;
+                try { const saved = JSON.parse(localStorage.getItem('taskActivityLog') || '[]'); return Array.isArray(saved) ? saved : []; } catch (_) { return []; }
+            },
+            idOf: (a) => a && a.id,
+            apply: (items) => {
+                const sorted = items.slice().sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 200);
+                window.taskHubState = window.taskHubState || {};
+                window.taskHubState.activityLog = sorted;
+                try { localStorage.setItem('taskActivityLog', JSON.stringify(sorted)); } catch (_) {}
+                try { if (document.getElementById('activityFeed') && typeof renderActivityFeed === 'function') renderActivityFeed(); } catch (_) {}
+            }
+        };
         
         // Get Time Ago string
         function getTimeAgo(date) {
@@ -106274,7 +106642,9 @@ async function loadAllDataFromAPI(options = {}) {
             { name: 'schedules', fn: typeof syncSchedulesFromAPIWithRetry === 'function' ? (() => syncSchedulesFromAPIWithRetry({ attempts: 4, delayMs: 700 })) : (typeof syncSchedulesFromAPI === 'function' ? syncSchedulesFromAPI : null) },
             { name: 'vendors', fn: typeof syncVendorsFromAPI === 'function' ? syncVendorsFromAPI : null },
             { name: 'roles', fn: typeof syncRolesFromAPI === 'function' ? syncRolesFromAPI : null },
-            { name: 'typeLists', fn: (window.rdTypeLists && typeof window.rdTypeLists.loadAll === 'function') ? (() => window.rdTypeLists.loadAll()) : null }
+            { name: 'typeLists', fn: (window.rdTypeLists && typeof window.rdTypeLists.loadAll === 'function') ? (() => window.rdTypeLists.loadAll()) : null },
+            { name: 'officeRecords', fn: (window.rdOfficeRecords && typeof window.rdOfficeRecords.syncAll === 'function') ? (() => window.rdOfficeRecords.syncAll()) : null },
+            { name: 'officeSettings', fn: (window.rdOfficeSettings && typeof window.rdOfficeSettings.load === 'function') ? (() => window.rdOfficeSettings.load()) : null }
         ];
 
         const missing = syncSteps.filter(s => !s.fn).map(s => s.name);
@@ -116705,12 +117075,37 @@ console.log('? Global functions exported to window object');
                 beforeMins: normalizeAttendancePinWindowMins(policy.beforeMins, 120),
                 afterMins: normalizeAttendancePinWindowMins(policy.afterMins, 180)
             };
+            const pinBefore = [localStorage.getItem(ATTENDANCE_PIN_WINDOW_BEFORE_KEY), localStorage.getItem(ATTENDANCE_PIN_WINDOW_AFTER_KEY)].join('|');
             try {
                 localStorage.setItem(ATTENDANCE_PIN_WINDOW_BEFORE_KEY, String(normalized.beforeMins));
                 localStorage.setItem(ATTENDANCE_PIN_WINDOW_AFTER_KEY, String(normalized.afterMins));
             } catch (_) {}
+            const pinAfter = [localStorage.getItem(ATTENDANCE_PIN_WINDOW_BEFORE_KEY), localStorage.getItem(ATTENDANCE_PIN_WINDOW_AFTER_KEY)].join('|');
+            if (window.rdOfficeSettings && pinAfter !== pinBefore) window.rdOfficeSettings.changed('attendancePinSettings');
             return normalized;
         }
+
+        function rdReadAttendancePinSettings() {
+            const before = localStorage.getItem(ATTENDANCE_PIN_WINDOW_BEFORE_KEY);
+            const after = localStorage.getItem(ATTENDANCE_PIN_WINDOW_AFTER_KEY);
+            const quick = localStorage.getItem(ATTENDANCE_PIN_QUICK_CLOCK_ENABLED_KEY);
+            if (before == null && after == null && quick == null) return null;
+            const policy = getAttendancePinWindowPolicy();
+            return { beforeMins: policy.beforeMins, afterMins: policy.afterMins, quickClock: isAttendancePinQuickClockEnabled() ? 'enabled' : 'disabled' };
+        }
+        (window.__rdOfficeSettingRegistry = window.__rdOfficeSettingRegistry || {}).attendancePinSettings = {
+            read: () => rdReadAttendancePinSettings(),
+            write: (value) => {
+                if (!value || typeof value !== 'object') return;
+                try {
+                    localStorage.setItem(ATTENDANCE_PIN_WINDOW_BEFORE_KEY, String(normalizeAttendancePinWindowMins(value.beforeMins, 120)));
+                    localStorage.setItem(ATTENDANCE_PIN_WINDOW_AFTER_KEY, String(normalizeAttendancePinWindowMins(value.afterMins, 180)));
+                    localStorage.setItem(ATTENDANCE_PIN_QUICK_CLOCK_ENABLED_KEY, value.quickClock === 'disabled' ? 'disabled' : 'enabled');
+                } catch (_) {}
+                const fields = { attendanceManagerQrPinBefore: localStorage.getItem(ATTENDANCE_PIN_WINDOW_BEFORE_KEY), attendanceManagerQrPinAfter: localStorage.getItem(ATTENDANCE_PIN_WINDOW_AFTER_KEY), attendanceManagerPinQuickClockEnabled: localStorage.getItem(ATTENDANCE_PIN_QUICK_CLOCK_ENABLED_KEY) };
+                Object.keys(fields).forEach((id) => { const el = document.getElementById(id); if (el && fields[id] != null && document.activeElement !== el) el.value = fields[id]; });
+            }
+        };
 
         function isAttendancePinQuickClockEnabled() {
             const raw = String(localStorage.getItem(ATTENDANCE_PIN_QUICK_CLOCK_ENABLED_KEY) || 'enabled').trim().toLowerCase();
@@ -116719,9 +117114,11 @@ console.log('? Global functions exported to window object');
 
         function setAttendancePinQuickClockEnabled(enabled) {
             const value = enabled ? 'enabled' : 'disabled';
+            const quickBefore = localStorage.getItem(ATTENDANCE_PIN_QUICK_CLOCK_ENABLED_KEY);
             try {
                 localStorage.setItem(ATTENDANCE_PIN_QUICK_CLOCK_ENABLED_KEY, value);
             } catch (_) {}
+            if (window.rdOfficeSettings && quickBefore !== value) window.rdOfficeSettings.changed('attendancePinSettings');
             return value;
         }
 
@@ -121829,8 +122226,14 @@ console.log('? Global functions exported to window object');
         }
 
         function saveSummaryWidgets(items) {
+            const before = localStorage.getItem(SUMMARY_WIDGETS_STORAGE_KEY);
             localStorage.setItem(SUMMARY_WIDGETS_STORAGE_KEY, JSON.stringify(Array.isArray(items) ? items : []));
+            if (window.rdOfficeSettings && localStorage.getItem(SUMMARY_WIDGETS_STORAGE_KEY) !== before) window.rdOfficeSettings.changed(SUMMARY_WIDGETS_STORAGE_KEY);
         }
+        (window.__rdOfficeSettingRegistry = window.__rdOfficeSettingRegistry || {})[SUMMARY_WIDGETS_STORAGE_KEY] = {
+            read: () => (localStorage.getItem(SUMMARY_WIDGETS_STORAGE_KEY) == null ? null : readSummaryWidgets()),
+            write: (value) => { if (Array.isArray(value)) localStorage.setItem(SUMMARY_WIDGETS_STORAGE_KEY, JSON.stringify(value)); }
+        };
 
         function getCalendarMetrics() {
             const now = new Date();
@@ -121950,8 +122353,14 @@ console.log('? Global functions exported to window object');
         }
 
         function saveSummaryFormulas(items) {
+            const before = localStorage.getItem(SUMMARY_FORMULAS_STORAGE_KEY);
             localStorage.setItem(SUMMARY_FORMULAS_STORAGE_KEY, JSON.stringify(Array.isArray(items) ? items : []));
+            if (window.rdOfficeSettings && localStorage.getItem(SUMMARY_FORMULAS_STORAGE_KEY) !== before) window.rdOfficeSettings.changed(SUMMARY_FORMULAS_STORAGE_KEY);
         }
+        (window.__rdOfficeSettingRegistry = window.__rdOfficeSettingRegistry || {})[SUMMARY_FORMULAS_STORAGE_KEY] = {
+            read: () => (localStorage.getItem(SUMMARY_FORMULAS_STORAGE_KEY) == null ? null : readSummaryFormulas()),
+            write: (value) => { if (Array.isArray(value)) localStorage.setItem(SUMMARY_FORMULAS_STORAGE_KEY, JSON.stringify(value)); }
+        };
 
         function isRecordArray(value) {
             return Array.isArray(value) && value.length > 0 && value.some((item) => item && typeof item === 'object' && !Array.isArray(item));
@@ -126686,7 +127095,17 @@ console.log('? Global functions exported to window object');
         }
         function saveTeamArchiveLog(log) {
             try { localStorage.setItem('teamArchiveLog', JSON.stringify(log || [])); } catch (e) {}
+            if (window.rdOfficeRecords) window.rdOfficeRecords.changed('assignment-log');
         }
+        (window.__rdOfficeRecordRegistry = window.__rdOfficeRecordRegistry || {})['assignment-log'] = {
+            read: function () { return loadTeamArchiveLog(); },
+            idOf: function (e) { return e && e.id; },
+            apply: function (items) {
+                var at = function (e) { var m = /^tal_(\d+)/.exec(String(e && e.id || '')); return m ? Number(m[1]) : Date.parse((e && e.date || '') + 'T' + (e && e.time || '00:00')) || 0; };
+                var sorted = items.slice().sort(function (a, b) { return at(b) - at(a); }).slice(0, 1000);
+                try { localStorage.setItem('teamArchiveLog', JSON.stringify(sorted)); } catch (_) {}
+            }
+        };
         function appendTeamArchiveLog(teamId, teamName, action, notes) {
             var log = loadTeamArchiveLog();
             var now = new Date();
