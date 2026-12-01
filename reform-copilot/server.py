@@ -10,10 +10,13 @@ responses + actionable commands.
 import os
 import json
 import re
+import base64
+import binascii
 from datetime import datetime
 from typing import Optional
 import hmac
 from fastapi import FastAPI, HTTPException, Header
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 from openai import OpenAI
@@ -21,7 +24,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-app = FastAPI(title="ReformDental Copilot", version="2026-11-24.1")
+app = FastAPI(title="ReformDental Copilot", version="2026-12-01.1")
 
 # Allow CORS from the dental app (file:// and localhost)
 app.add_middleware(
@@ -34,6 +37,9 @@ app.add_middleware(
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+# Speech to text for the app's microphone button. If this model isn't available on the account,
+# whisper-1 is tried instead.
+TRANSCRIBE_MODEL = os.getenv("OPENAI_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
 
 # ====================================================
 # Request/Response Models
@@ -592,6 +598,61 @@ def generate_suggestions(last_message: str, context: Optional[AppContext]) -> li
 
 
 # ====================================================
+# Voice typing: speech to text
+# ====================================================
+
+MAX_AUDIO_BYTES = 1_400_000   # ~1 minute of compressed speech; the app's proxy caps requests at 2 MB
+AUDIO_TYPES = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav"}
+TRANSCRIBE_HINT = ("A dental office staff member asking an assistant about their practice: schedules, staff, "
+                   "attendance, patients, appointments, supplies, equipment, instruments, sterilization, vendors.")
+
+
+class TranscribeRequest(BaseModel):
+    audio: str                       # base64 of the recording
+    mimeType: str = "audio/webm"
+    language: Optional[str] = None   # e.g. "en-US"; only the first part is used
+
+
+def _transcribe(data: bytes, mime: str, language: Optional[str]) -> str:
+    kind = AUDIO_TYPES.get(mime.split(";")[0].strip().lower(), "webm")
+    args = {"file": (f"speech.{kind}", data, mime.split(";")[0].strip() or "audio/webm"), "prompt": TRANSCRIBE_HINT}
+    lang = (language or "").split("-")[0].strip().lower()
+    if re.fullmatch(r"[a-z]{2}", lang):
+        args["language"] = lang
+    models = [TRANSCRIBE_MODEL] + (["whisper-1"] if TRANSCRIBE_MODEL != "whisper-1" else [])
+    last_error = None
+    for model in models:
+        try:
+            result = client.audio.transcriptions.create(model=model, **args)
+            return (getattr(result, "text", "") or "").strip()
+        except Exception as e:   # model not on this account, etc.: try the next one
+            last_error = e
+    raise last_error
+
+
+@app.post("/api/ai/transcribe")
+async def transcribe(request: TranscribeRequest, x_dentabrain_key: Optional[str] = Header(default=None)):
+    """Turn a short recording from the app's microphone button into text."""
+    if SHARED_SECRET and not hmac.compare_digest((x_dentabrain_key or "").encode(), SHARED_SECRET.encode()):
+        raise HTTPException(status_code=401, detail="Not allowed.")
+    if not os.getenv("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY") == "sk-your-key-here":
+        raise HTTPException(status_code=500, detail="OpenAI API key not configured. Set OPENAI_API_KEY in .env")
+    try:
+        data = base64.b64decode(request.audio or "", validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="The recording couldn't be read.")
+    if len(data) < 200:
+        raise HTTPException(status_code=400, detail="The recording is empty.")
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="That recording is too long. Keep it under a minute.")
+    try:
+        text = await run_in_threadpool(_transcribe, data, request.mimeType or "audio/webm", request.language)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Speech to text failed: {str(e)[:200]}")
+    return {"text": text}
+
+
+# ====================================================
 # Health Check
 # ====================================================
 
@@ -601,10 +662,11 @@ async def health():
     return {
         "status": "ok",
         "service": "ReformDental Copilot",
-        "version": "2026-11-25.2",
+        "version": "2026-12-01.1",
         "model": MODEL,
         "api_key_configured": bool(os.getenv("OPENAI_API_KEY") and os.getenv("OPENAI_API_KEY") != "sk-your-key-here"),
-        "locked": bool(SHARED_SECRET)
+        "locked": bool(SHARED_SECRET),
+        "transcribe": True
     }
 
 
