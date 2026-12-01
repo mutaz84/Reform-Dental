@@ -68,10 +68,27 @@
                 }, 0);
             }
             window.rdAuthHandleUnauthorized = handleUnauthorized;
+            // The only parts of the server that work without signing in.
+            var PUBLIC_API = /^\/api\/(login|signup|subscription-plans)(\/|$)/i;
+            function apiPathOf(url) {
+                try { return new URL(url, window.location.href).pathname; } catch (_) { return String(url || ''); }
+            }
+            function carriesOwnSignIn(resource, init) {
+                try {
+                    var h = new Headers((init && init.headers) || (resource && typeof resource !== 'string' && resource.headers) || {});
+                    return h.has('X-Auth-Token') || h.has('Authorization');
+                } catch (_) { return false; }
+            }
             window.fetch = function (resource, init) {
                 var url = typeof resource === 'string' ? resource : (resource && resource.url) || '';
                 if (!isApiUrl(url)) return nativeFetch(resource, init);
                 var token = getToken();
+                if (!token && !carriesOwnSignIn(resource, init) && !PUBLIC_API.test(apiPathOf(url))) {
+                    // Not signed in: the server would refuse this, so answer the same way without sending it.
+                    return Promise.resolve(new Response(JSON.stringify({ error: 'Not signed in' }), {
+                        status: 401, headers: { 'Content-Type': 'application/json' }
+                    }));
+                }
                 if (token) {
                     init = Object.assign({}, init || {});
                     var headers = new Headers(init.headers || (resource && typeof resource !== 'string' && resource.headers) || {});
@@ -328,7 +345,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261130-attendance-sync-v223';
+                const buildVersion = '20261201-refresh-rate-v224';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -11529,7 +11546,9 @@
 
                     clearLoginAuditEndpointUnsupported();
 
-                    if (shouldApplyForcedLogoutPayload(payload, loggedInUser, sessionId)) {
+                    // The answer is about this session (we asked with its ID), even when it doesn't repeat it.
+                    const forThisSession = { ...payload, sessionId: payload.sessionId || payload.SessionId || sessionId };
+                    if (shouldApplyForcedLogoutPayload(forThisSession, loggedInUser, sessionId)) {
                         handleForcedLogoutFromApi(payload.forcedBy || 'admin');
                         return true;
                     }
@@ -11689,7 +11708,9 @@
                 source: 'heartbeat'
             }).then((result) => {
                 const data = result?.ok ? result.data : null;
-                if (shouldApplyForcedLogoutPayload(data, loggedInUser, sessionId)) {
+                // The answer is about this session (we sent its ID), even when it doesn't repeat it.
+                const forThisSession = data && typeof data === 'object' ? { ...data, sessionId: data.sessionId || data.SessionId || sessionId } : null;
+                if (shouldApplyForcedLogoutPayload(forThisSession, loggedInUser, sessionId)) {
                     handleForcedLogoutFromApi(data.forcedBy || 'admin');
                 }
             }).catch(() => {});
@@ -11869,6 +11890,8 @@
             const onlineList = document.getElementById('loginAuditOnlineList');
             const historyList = document.getElementById('loginAuditHistoryList');
             if (!onlineList || !historyList) return;
+            // The lists live in the login manager window; don't download the history while it's closed.
+            if (typeof isLoginAuditModalOpen === 'function' && !isLoginAuditModalOpen()) return;
 
             const onlineCount = document.getElementById('loginAuditOnlineCount');
             const historyCount = document.getElementById('loginAuditHistoryCount');
@@ -12079,14 +12102,11 @@
                 if (isLoginAuditModalOpen()) {
                     renderLoginAuditPanel();
                 }
-            }, 20000);
+            }, 60000);
 
             if (!window.__forcedLogoutPollInstalled) {
                 window.__forcedLogoutPollInstalled = true;
-                setInterval(() => {
-                    checkForcedLogoutServerSide();
-                }, 10000);
-
+                // No separate timer: the heartbeat above reports a forced sign-out. Still check on return.
                 document.addEventListener('visibilitychange', () => {
                     if (document.visibilityState === 'visible') {
                         checkForcedLogoutServerSide();
@@ -19923,7 +19943,7 @@
             };
 
             tick();
-            setInterval(tick, 60 * 1000);
+            setInterval(tick, 3 * 60 * 1000);
         }
 
         window.startComplianceBadgePolling = startComplianceBadgePolling;
@@ -71912,7 +71932,7 @@ window.initializeCalendar = initializeCalendar;
             };
 
             tick();
-            setInterval(tick, 60 * 1000);
+            setInterval(tick, 2 * 60 * 1000);
         }
 
         window.startRequestsBadgePolling = startRequestsBadgePolling;
@@ -73504,7 +73524,7 @@ window.initializeCalendar = initializeCalendar;
             };
 
             tick();
-            setInterval(tick, 45 * 1000);
+            setInterval(tick, 2 * 60 * 1000);
         }
 
         window.startRequestsNotificationsPolling = startRequestsNotificationsPolling;
@@ -77401,11 +77421,11 @@ function startTaskClaimSync() {
                 // Faster sync when users are actively looking at claimable tasks.
                 const isFloatingPanelOpen = !!document.getElementById('floatingTasksPanel')?.classList?.contains('open');
                 const isBonusPanelOpen = !!document.getElementById('bonusTasksPanel')?.classList?.contains('open');
-                if (isTaskHubViewActive() || isFloatingPanelOpen || isBonusPanelOpen) return 2000;
+                if (isTaskHubViewActive() || isFloatingPanelOpen || isBonusPanelOpen) return 10000;
             } catch (e) {
                 // ignore
             }
-            return 15000;
+            return 60000;
         };
 
         const tick = async () => {
@@ -84894,12 +84914,19 @@ window.addEventListener('load', function() {
             try {
                 const userId = await getCurrentChatUserId();
                 if (!userId) return;
-                
-                const response = await fetch(`/api/chat?action=unreadCount&userId=${userId}`);
-                if (!response.ok) return;
-                
-                const data = await response.json();
-                const count = data.UnreadCount || 0;
+
+                // Reuse a count fetched in the last 10 seconds.
+                let count;
+                const recent = window.__rdUnreadChat;
+                if (recent && (Date.now() - recent.at) < 10000) {
+                    count = recent.count;
+                } else {
+                    const response = await fetch(`/api/chat?action=unreadCount&userId=${userId}`);
+                    if (!response.ok) return;
+                    const data = await response.json();
+                    count = Number((data && (data.unreadCount ?? data.UnreadCount)) ?? 0) || 0;
+                    window.__rdUnreadChat = { count, at: Date.now() };
+                }
                 
                 // Update floating chat button badge
                 const floatingBadge = document.getElementById('floatingChatBadge');
@@ -85597,7 +85624,7 @@ window.addEventListener('load', function() {
         
         // Start background badge updates when logged in
         function initChatNotifications() {
-            setInterval(updateUnreadBadge, 30000); // Update every 30 seconds
+            // The 30-second unread check (fetchUnreadChatCount) keeps the badges current.
             updateUnreadBadge(); // Initial check
         }
         
@@ -93336,8 +93363,8 @@ function initChatHighlight() {
     // Fetch unread count immediately
     fetchUnreadChatCount();
     
-    // Check for new messages every 15 seconds
-    setInterval(fetchUnreadChatCount, 15000);
+    // Check for new messages every 30 seconds
+    setInterval(fetchUnreadChatCount, 30000);
     
     // Add periodic attention animation to floating button
     setInterval(() => {
@@ -93378,6 +93405,7 @@ async function fetchUnreadChatCount() {
             const unreadCount = Number(
                 (data && (data.unreadCount ?? data.UnreadCount ?? data.count ?? data.Count)) ?? 0
             ) || 0;
+            window.__rdUnreadChat = { count: unreadCount, at: Date.now() };
             updateChatBadges(unreadCount);
             console.log('?? Unread messages:', unreadCount);
         } else {
@@ -105912,7 +105940,7 @@ function refreshVisibleViewsAfterApiSync() {
 }
 
 async function loadAllDataFromAPI(options = {}) {
-    const { silent = false, refreshVisibleOnly = false } = options;
+    const { silent = false, refreshVisibleOnly = false, only = null } = options;
     console.log('?? Loading ALL data from API...');
 
     if (!silent) {
@@ -105940,7 +105968,7 @@ async function loadAllDataFromAPI(options = {}) {
             console.warn('?? Missing sync functions:', missing.join(', '));
         }
 
-        const activeSteps = syncSteps.filter(s => typeof s.fn === 'function');
+        const activeSteps = syncSteps.filter(s => typeof s.fn === 'function' && (!Array.isArray(only) || only.includes(s.name)));
         const results = await Promise.allSettled(activeSteps.map(s => Promise.resolve().then(() => s.fn())));
 
         const failed = [];
@@ -106009,7 +106037,10 @@ async function loadAllDataFromAPI(options = {}) {
     }
 }
 
-const GLOBAL_AUTO_REFRESH_INTERVAL_MS = 15000;
+const GLOBAL_AUTO_REFRESH_INTERVAL_MS = 60000;
+// Lists that rarely change are reloaded every 5 minutes; the rest every minute.
+const GLOBAL_FULL_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const GLOBAL_FREQUENT_REFRESH_STEPS = ['equipment', 'instruments', 'supplies', 'tasks', 'assignments', 'schedules'];
 
 function installGlobalAutoRefresh() {
     if (window.__globalAutoRefreshInstalled) return;
@@ -106017,20 +106048,26 @@ function installGlobalAutoRefresh() {
 
     let refreshInFlight = false;
     let lastRefreshAt = 0;
+    // Signing in loads everything, so the first full reload is due 5 minutes from now.
+    let lastFullRefreshAt = Date.now();
 
     const runRefresh = async (reason = 'interval') => {
         if (refreshInFlight) return false;
         if (document.visibilityState === 'hidden' && reason === 'interval') return false;
+        if (!localStorage.getItem('loggedInUser')) return false;
 
         const now = Date.now();
-        const minGapMs = reason === 'interval' ? GLOBAL_AUTO_REFRESH_INTERVAL_MS - 1000 : 5000;
+        // Coming back to the app (focus, visible again) reloads at most every 30 s.
+        const minGapMs = reason === 'interval' ? GLOBAL_AUTO_REFRESH_INTERVAL_MS - 1000 : 30000;
         if ((now - lastRefreshAt) < minGapMs) return false;
+        const full = (now - lastFullRefreshAt) >= GLOBAL_FULL_REFRESH_INTERVAL_MS;
 
         refreshInFlight = true;
         try {
-            const synced = await loadAllDataFromAPI({ silent: true, refreshVisibleOnly: true });
+            const synced = await loadAllDataFromAPI({ silent: true, refreshVisibleOnly: true, only: full ? null : GLOBAL_FREQUENT_REFRESH_STEPS });
             if (synced) {
                 lastRefreshAt = Date.now();
+                if (full) lastFullRefreshAt = lastRefreshAt;
             }
             return synced;
         } catch (error) {
