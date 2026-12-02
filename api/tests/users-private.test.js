@@ -115,7 +115,7 @@ test('staff get coworkers without the private parts, marked as hidden, and their
     assert.equal(other.WorkEmail, 'staff2@qa-test.example');
 
     const self = row(res.body, 15);
-    assert.equal(self.SSN, '123-45-6715');
+    assert.equal(self.SSN, '6715', 'only the last 4 digits');
     assert.equal(self.DateOfBirth, '1990-04-12');
     assert.equal(self.PrivateFieldsHidden, undefined);
     for (const managerRow of [row(res.body, 13), row(res.body, 14)]) assert.deepEqual(shown(managerRow), []);
@@ -139,7 +139,7 @@ test('staff allowed to open profiles (Users > Edit Users, Read) get everything',
         { CategoryKey: 'users', PermissionKey: 'edit', AccessLevel: 'readonly' }
     ];
     const res = await get(15);
-    assert.equal(row(res.body, 16).SSN, '123-45-6716');
+    assert.equal(row(res.body, 16).SSN, '6716');
     assert.equal(row(res.body, 16).PrivateFieldsHidden, undefined);
 });
 
@@ -149,7 +149,7 @@ test('asking for one person follows the same rule', async () => {
     assert.deepEqual(shown(res.body), []);
     assert.equal(res.body.PrivateFieldsHidden, true);
     res = await get(15, '15');
-    assert.equal(res.body.SSN, '123-45-6715');
+    assert.equal(res.body.SSN, '6715');
     res = await get(14, '16');
     assert.equal(res.body.DateOfBirth, '1990-04-12');
 });

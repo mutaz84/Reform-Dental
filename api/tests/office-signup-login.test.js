@@ -63,6 +63,7 @@ function runQuery(text, inputs) {
         return rs(inputs.sid === 5 ? [{ Id: 5, Status: 'active', TrialEndsAt: new Date(Date.now() + 9.5 * 24 * 3600 * 1000) }] : [{ Id: inputs.sid, Status: 'active', TrialEndsAt: null }]);
     }
 
+    if (q.includes("COL_LENGTH('dbo.Users', 'CanSignIn')")) return rs([{ Has: columns.Users.includes('CanSignIn') ? 1 : null }]);
     // login user lookup
     if (q.includes('FROM Users WHERE Username = @username AND IsActive = 1')) {
         const u = users.find((x) => x.Username === inputs.username);
@@ -149,4 +150,22 @@ test('login says which office signed in', async () => {
     assert.equal(context.res.body.user.officeKey, 'house');
     assert.equal(context.res.body.user.officeIsHouse, true);
     assert.equal(context.res.body.user.officeAccess.state, 'full');
+});
+
+test('someone whose sign-in is turned off is told so, but only after the right password', async () => {
+    columns.Users.push('CanSignIn');
+    users.push({ Id: 11, Username: 'nologin@qa-test.example', SubscriptionId: 5, CanSignIn: false, PasswordHash: auth.hashPassword('QA-TEST-pass-1') });
+    users[1].CanSignIn = true;
+    let context = ctx();
+    await login(context, { method: 'POST', headers: {}, body: { username: 'nologin@qa-test.example', password: 'wrong-QA-TEST-pass' } });
+    assert.equal(context.res.status, 401, 'a wrong password says nothing about the account');
+    context = ctx();
+    await login(context, { method: 'POST', headers: {}, body: { username: 'nologin@qa-test.example', password: 'QA-TEST-pass-1' } });
+    assert.equal(context.res.status, 403);
+    assert.equal(context.res.body.code, 'SIGN_IN_OFF');
+    assert.equal(context.res.body.token, undefined);
+    context = ctx();
+    await login(context, { method: 'POST', headers: {}, body: { username: 'owner@qa-test.example', password: 'QA-TEST-pass-1' } });
+    assert.equal(context.res.status, 200, 'others sign in as before');
+    assert.equal(context.res.body.user.CanSignIn, undefined);
 });
