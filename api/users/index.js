@@ -69,26 +69,150 @@ const SELF_EDITABLE_FIELDS = [
     ['color', 'Color'], ['documents', 'Documents', 'json']
 ];
 
-async function updateOwnProfile(pool, id, body, userColumns) {
+// Private details live in dbo.EmployeePrivateInfo once employee-hr-migration.sql has run
+// (before that, in dbo.Users as always). SSNs keep only the last 4 digits either way.
+const PRIVATE_STORE = [
+    { col: 'SSN', store: 'SSNLast4', keys: ['ssn', 'SSN'], kind: 'ssn' },
+    { col: 'DateOfBirth', keys: ['dateOfBirth', 'DateOfBirth'], kind: 'date' },
+    { col: 'Gender', keys: ['gender', 'Gender'] },
+    { col: 'Address', keys: ['address', 'Address'] },
+    { col: 'City', keys: ['city', 'City'] },
+    { col: 'State', keys: ['state', 'State'] },
+    { col: 'ZipCode', keys: ['zipCode', 'ZipCode'] },
+    { col: 'HomePhone', keys: ['homePhone', 'HomePhone'] },
+    { col: 'PersonalEmail', keys: ['personalEmail', 'PersonalEmail'] },
+    { col: 'EmergencyContactName', keys: ['emergencyContactName', 'EmergencyContactName'] },
+    { col: 'EmergencyContactRelationship', keys: ['emergencyContactRelationship', 'EmergencyContactRelationship'] },
+    { col: 'EmergencyContactPhone', keys: ['emergencyContactPhone', 'EmergencyContactPhone'] },
+    { col: 'EmergencyContactEmail', keys: ['emergencyContactEmail', 'EmergencyContactEmail'] },
+    { col: 'HourlyRate', keys: ['hourlyRate', 'HourlyRate'], kind: 'rate' },
+    { col: 'Salary', keys: ['salary', 'Salary'], kind: 'salary' },
+    { col: 'NextReviewDate', keys: ['nextReviewDate', 'NextReviewDate'], kind: 'date' },
+    { col: 'SeparationDate', keys: ['separationDate', 'SeparationDate'], kind: 'date' },
+    { col: 'SeparationReason', keys: ['separationReason', 'SeparationReason'], kind: 'max' },
+    { col: 'Documents', keys: ['documents', 'Documents'], kind: 'json' }
+];
+const PRIVATE_STORE_BY_COL = new Map(PRIVATE_STORE.map((f) => [f.col.toLowerCase(), f]));
+
+class InputProblem extends Error {}
+
+function ssnLast4(raw) {
+    if (raw === undefined || raw === null) return null;
+    const digits = String(raw).replace(/\D/g, '');
+    if (!digits) return null;
+    if (digits.length < 4) throw new InputProblem('Enter the last 4 digits of the Social Security number.');
+    return digits.slice(-4);
+}
+
+function maskSsnInRow(row) {
+    if (!row || !Object.prototype.hasOwnProperty.call(row, 'SSN')) return row;
+    const digits = String(row.SSN == null ? '' : row.SSN).replace(/\D/g, '');
+    row.SSN = digits.length >= 4 ? digits.slice(-4) : null;
+    return row;
+}
+
+function privateValue(field, raw) {
+    switch (field.kind) {
+        case 'ssn': return ssnLast4(raw);
+        case 'date': return toNullableDate(raw);
+        case 'rate':
+        case 'salary': return toNullableNumber(raw);
+        case 'json': return toJsonString(raw);
+        default: return toNullableString(raw);
+    }
+}
+
+// { present: Set of columns the body mentions, values: { Column: value } } (may throw InputProblem)
+function readPrivateValues(body) {
+    const present = new Set();
+    const values = {};
+    PRIVATE_STORE.forEach((field) => {
+        const key = field.keys.find((k) => hasOwn(body || {}, k));
+        if (key) present.add(field.col);
+        values[field.col] = privateValue(field, key ? body[key] : null);
+    });
+    return { present, values };
+}
+
+async function hasPrivateStore(pool) {
+    const columns = await getTableColumns(pool, 'EmployeePrivateInfo');
+    return columns.size > 0 && hasColumn(columns, 'UserId');
+}
+
+function privateSqlType(field) {
+    if (field.kind === 'ssn') return sql.Char(4);
+    if (field.kind === 'date') return sql.Date;
+    if (field.kind === 'rate') return sql.Decimal(10, 2);
+    if (field.kind === 'salary') return sql.Decimal(12, 2);
+    if (field.kind === 'json' || field.kind === 'max') return sql.NVarChar(sql.MAX);
+    return sql.NVarChar(500);
+}
+
+// Saves private details. onlyPresent: change only what the body mentions (own-profile edits).
+async function savePrivateInfo(requestFactory, userId, privateInput, actorId, onlyPresent) {
+    const fields = PRIVATE_STORE.filter((f) => !onlyPresent || privateInput.present.has(f.col));
+    if (!fields.length) return;
+    const request = requestFactory()
+        .input('pi_userId', sql.Int, Number(userId))
+        .input('pi_by', sql.Int, actorId ? Number(actorId) : null);
+    fields.forEach((f) => request.input(`pi_${f.col}`, privateSqlType(f), privateInput.values[f.col]));
+    const column = (f) => `[${f.store || f.col}]`;
+    await request.query(`
+        MERGE dbo.EmployeePrivateInfo WITH (HOLDLOCK) AS t
+        USING (SELECT @pi_userId AS UserId) AS s ON t.UserId = s.UserId
+        WHEN MATCHED THEN UPDATE SET ${fields.map((f) => `${column(f)} = @pi_${f.col}`).join(', ')}, ModifiedDate = SYSUTCDATETIME(), ModifiedBy = @pi_by
+        WHEN NOT MATCHED THEN INSERT (UserId, ${fields.map(column).join(', ')}, ModifiedBy)
+            VALUES (@pi_userId, ${fields.map((f) => `@pi_${f.col}`).join(', ')}, @pi_by);`);
+}
+
+const USERNAME_PATTERN = /^[A-Za-z0-9._@+-]{3,50}$/;
+
+// A sign-in name for someone added without a login (they never see it).
+async function generateUsername(requestFactory, body) {
+    const base = [body.firstName || body.FirstName, body.lastName || body.LastName]
+        .map((part) => String(part || '').toLowerCase().replace(/[^a-z0-9]/g, ''))
+        .filter(Boolean).join('.').slice(0, 36) || 'team';
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+        const candidate = `${base}.${crypto.randomBytes(3).toString('hex')}`;
+        const taken = await requestFactory().input('candidate', sql.NVarChar(50), candidate)
+            .query('SELECT TOP 1 Id FROM Users WHERE LOWER(Username) = LOWER(@candidate)');
+        if (!taken.recordset || !taken.recordset.length) return candidate;
+    }
+    throw new Error('Could not make a unique sign-in name.');
+}
+
+async function updateOwnProfile(pool, id, body, userColumns, privateStore) {
     const request = pool.request().input('id', sql.Int, Number(id));
     const sets = [];
+    let changed = 0;
+    if (privateStore) {
+        const privateInput = readPrivateValues(body);
+        const ownPrivate = new Set(SELF_EDITABLE_FIELDS.map(([, column]) => column).filter((c) => PRIVATE_STORE_BY_COL.has(c.toLowerCase())));
+        privateInput.present.forEach((c) => { if (!ownPrivate.has(c)) privateInput.present.delete(c); });
+        if (privateInput.present.size) {
+            await savePrivateInfo(() => pool.request(), id, privateInput, id, true);
+            changed += 1;
+        }
+    }
     SELF_EDITABLE_FIELDS.forEach(([camel, column, kind, aliases]) => {
         if (!hasColumn(userColumns, column)) return;
+        if (privateStore && PRIVATE_STORE_BY_COL.has(column.toLowerCase())) return;
         const keys = [camel, column].concat(aliases || []);
         const key = keys.find((k) => hasOwn(body, k));
         if (!key) return;
         const raw = body[key];
         const param = `p_${column}`;
-        if (kind === 'date') request.input(param, sql.Date, toNullableDate(raw));
+        if (column === 'SSN') request.input(param, sql.NVarChar, ssnLast4(raw));
+        else if (kind === 'date') request.input(param, sql.Date, toNullableDate(raw));
         else if (kind === 'json') request.input(param, sql.NVarChar(sql.MAX), toJsonString(raw));
         else if (kind === 'max') request.input(param, sql.NVarChar(sql.MAX), toNullableString(raw));
         else request.input(param, sql.NVarChar, toNullableString(raw));
         sets.push(`[${column}] = @${param}`);
     });
+    if (!sets.length) return changed;
     if (hasColumn(userColumns, 'ModifiedDate')) sets.push('ModifiedDate = GETUTCDATE()');
-    if (!sets.length) return 0;
     const result = await request.query(`UPDATE Users SET ${sets.join(', ')} WHERE Id = @id`);
-    return Array.isArray(result.rowsAffected) ? result.rowsAffected.reduce((a, n) => a + Number(n || 0), 0) : 0;
+    return changed + (Array.isArray(result.rowsAffected) ? result.rowsAffected.reduce((a, n) => a + Number(n || 0), 0) : 0);
 }
 
 async function getTableColumns(pool, tableName) {
@@ -644,14 +768,20 @@ module.exports = async function (context, req) {
                 'IsActive', 'IsOnline', 'LastSeen', 'RoleId', 'SSN', 'Title', 'EmergencyContactName',
                 'EmergencyContactRelationship', 'EmergencyContactPhone', 'EmergencyContactEmail', 'NextReviewDate',
                 'OfficeLocation', 'DirectSupervisor', 'SeparationDate', 'SeparationReason', 'PhotoFileName',
-                'Documents', 'HRInfo', 'FailedLoginAttempts'
+                'Documents', 'HRInfo', 'FailedLoginAttempts', 'CanSignIn', 'OnStaff'
             ].filter((name) => hasColumn(userColumns, name));
 
             if (!preferredColumns.some((c) => c.toLowerCase() === 'id')) {
                 preferredColumns.unshift('Id');
             }
 
-            const baseSelect = preferredColumns.map((c) => `u.${c}`).join(', ');
+            const privateStore = await hasPrivateStore(pool);
+            const baseSelect = preferredColumns.map((c) => {
+                const field = privateStore ? PRIVATE_STORE_BY_COL.get(c.toLowerCase()) : null;
+                // People with a row in the private table get their details from it.
+                return field ? `CASE WHEN epi.UserId IS NULL THEN u.${c} ELSE epi.[${field.store || field.col}] END AS ${c}` : `u.${c}`;
+            }).join(', ');
+            const privateJoin = privateStore ? 'LEFT JOIN dbo.EmployeePrivateInfo epi ON epi.UserId = u.Id' : '';
             const clinicIdsJson = hasUserClinics
                 ? `, ISNULL((SELECT uc.ClinicId AS Id FROM UserClinics uc WHERE uc.UserId = u.Id FOR JSON PATH), '[]') AS ClinicIdsJson`
                 : `, '[]' AS ClinicIdsJson`;
@@ -675,7 +805,7 @@ module.exports = async function (context, req) {
                 const result = await pool.request()
                     .input('id', sql.Int, id)
                     .input(TENANT_PARAM, sql.Int, getRequestUserId(req) || -1)
-                    .query(`SELECT ${baseSelect}${clinicIdsJson}${clinicsJson}${hrDataSelect} FROM Users u ${hrJoin} WHERE ${where.join(' AND ')}`);
+                    .query(`SELECT ${baseSelect}${clinicIdsJson}${clinicsJson}${hrDataSelect} FROM Users u ${hrJoin} ${privateJoin} WHERE ${where.join(' AND ')}`);
 
                 if (result.recordset.length === 0) {
                     context.res = { status: 404, headers, body: { error: 'User not found' } };
@@ -692,6 +822,7 @@ module.exports = async function (context, req) {
                     delete row.ClinicsJson;
                     if (row.UserHRDataJson != null) row.HRInfo = row.UserHRDataJson;
                     delete row.UserHRDataJson;
+                    maskSsnInRow(row);
 
                     const hydrated = await hydrateBenefitsForUsers(pool, [row]);
                     const canSeePrivate = await canSeePrivateUserFields(pool, req);
@@ -716,7 +847,7 @@ module.exports = async function (context, req) {
 
                 const result = await pool.request()
                     .input(TENANT_PARAM, sql.Int, getRequestUserId(req) || -1)
-                    .query(`SELECT ${baseSelect}${clinicIdsJson}${clinicsJson}${hrDataSelect} FROM Users u ${hrJoin} ${whereClause} ${orderBy}`);
+                    .query(`SELECT ${baseSelect}${clinicIdsJson}${clinicsJson}${hrDataSelect} FROM Users u ${hrJoin} ${privateJoin} ${whereClause} ${orderBy}`);
 
                 const permissionHydratedRows = await hydrateUserPermissionsFromRows(pool, result.recordset || []);
                 const users = permissionHydratedRows.map((row) => {
@@ -728,6 +859,7 @@ module.exports = async function (context, req) {
                     if (row.UserHRDataJson != null) row.HRInfo = row.UserHRDataJson;
                     const { ClinicIdsJson, ClinicsJson, ...rest } = row;
                     delete rest.UserHRDataJson;
+                    maskSsnInRow(rest);
                     return {
                         ...rest,
                         ClinicIds: clinicIds,
@@ -767,6 +899,27 @@ module.exports = async function (context, req) {
             const hasUsersHrInfoColumn = hasColumn(userColumns, 'HRInfo');
             const hasUsersSubscriptionId = hasColumn(userColumns, 'SubscriptionId');
             const callerUserId = getRequestUserId(req);
+            let privateInput;
+            try {
+                privateInput = readPrivateValues(body);
+            } catch (problem) {
+                if (problem instanceof InputProblem) { context.res = { status: 400, headers, body: { error: problem.message } }; return; }
+                throw problem;
+            }
+            const privateStore = await hasPrivateStore(pool);
+            const usersCopy = (column) => (privateStore ? null : privateInput.values[column]);
+            const hasCanSignIn = hasColumn(userColumns, 'CanSignIn');
+            const hasOnStaff = hasColumn(userColumns, 'OnStaff');
+            const canSignIn = (hasOwn(body, 'canSignIn') || hasOwn(body, 'CanSignIn')) ? toBooleanBit(body.canSignIn ?? body.CanSignIn) : true;
+            const onStaff = (hasOwn(body, 'onStaff') || hasOwn(body, 'OnStaff')) ? toBooleanBit(body.onStaff ?? body.OnStaff) : true;
+            let newUsername = String(body.username || body.Username || '').trim();
+            if (!newUsername) {
+                if (canSignIn) { context.res = { status: 400, headers, body: { error: 'A sign-in name is required for someone who can sign in.' } }; return; }
+                newUsername = await generateUsername(() => pool.request(), body);
+            } else if (!USERNAME_PATTERN.test(newUsername) || isPlatformAdminName(newUsername)) {
+                context.res = { status: 400, headers, body: { error: 'Sign-in names are 3 to 50 letters, numbers, dots, dashes, underscores or @.' } };
+                return;
+            }
             const clinicIds = parseClinicIds(body.clinicIds || body.ClinicIds || body.clinicId || body.ClinicId);
             const permissionsValue = toJsonString(body.permissions || body.Permissions);
             const documentsValue = toJsonString(body.documents || body.Documents);
@@ -780,21 +933,23 @@ module.exports = async function (context, req) {
                     insertReq.input(TENANT_PARAM, sql.Int, callerUserId || -1);
                 }
                 const result = await insertReq
-                    .input('username', sql.NVarChar, body.username)
+                    .input('username', sql.NVarChar, newUsername)
                     .input('passwordHash', sql.NVarChar, newUserPasswordHash)
+                    .input('canSignIn', sql.Bit, canSignIn ? 1 : 0)
+                    .input('onStaff', sql.Bit, onStaff ? 1 : 0)
                     .input('firstName', sql.NVarChar, toNullableString(body.firstName || body.FirstName))
                     .input('middleName', sql.NVarChar, toNullableString(body.middleName || body.MiddleName))
                     .input('lastName', sql.NVarChar, toNullableString(body.lastName || body.LastName))
-                    .input('gender', sql.NVarChar, toNullableString(body.gender || body.Gender))
-                    .input('dateOfBirth', sql.Date, toNullableDate(body.dateOfBirth || body.DateOfBirth))
-                    .input('personalEmail', sql.NVarChar, toNullableString(body.personalEmail || body.PersonalEmail))
+                    .input('gender', sql.NVarChar, usersCopy('Gender'))
+                    .input('dateOfBirth', sql.Date, usersCopy('DateOfBirth'))
+                    .input('personalEmail', sql.NVarChar, usersCopy('PersonalEmail'))
                     .input('workEmail', sql.NVarChar, toNullableString(body.workEmail || body.WorkEmail))
-                    .input('homePhone', sql.NVarChar, toNullableString(body.homePhone || body.HomePhone))
+                    .input('homePhone', sql.NVarChar, usersCopy('HomePhone'))
                     .input('cellPhone', sql.NVarChar, toNullableString(body.cellPhone || body.CellPhone))
-                    .input('address', sql.NVarChar, toNullableString(body.address || body.Address))
-                    .input('city', sql.NVarChar, toNullableString(body.city || body.City))
-                    .input('state', sql.NVarChar, toNullableString(body.state || body.State))
-                    .input('zipCode', sql.NVarChar, toNullableString(body.zipCode || body.ZipCode))
+                    .input('address', sql.NVarChar, usersCopy('Address'))
+                    .input('city', sql.NVarChar, usersCopy('City'))
+                    .input('state', sql.NVarChar, usersCopy('State'))
+                    .input('zipCode', sql.NVarChar, usersCopy('ZipCode'))
                     .input('jobTitle', sql.NVarChar, toNullableString(body.jobTitle || body.JobTitle))
                     .input('staffType', sql.NVarChar, normalizeStaffType(body.staffType || body.StaffType, 'non-clinical'))
                     .input('employeeType', sql.NVarChar, normalizeEmployeeType(body.employeeType || body.EmployeeType, 'assistant'))
@@ -802,24 +957,24 @@ module.exports = async function (context, req) {
                     .input('employeeStatus', sql.NVarChar, normalizeEmployeeStatus(body.employeeStatus || body.EmployeeStatus, 'Active'))
                     .input('role', sql.NVarChar, normalizeRoleValue(body.role || body.Role, 'user'))
                     .input('hireDate', sql.Date, toNullableDate(body.hireDate || body.HireDate))
-                    .input('hourlyRate', sql.Decimal(10,2), toNullableNumber(body.hourlyRate || body.HourlyRate))
-                    .input('salary', sql.Decimal(12,2), toNullableNumber(body.salary || body.Salary))
+                    .input('hourlyRate', sql.Decimal(10,2), usersCopy('HourlyRate'))
+                    .input('salary', sql.Decimal(12,2), usersCopy('Salary'))
                     .input('color', sql.NVarChar, body.color || '#3b82f6')
                     .input('profileImage', sql.NVarChar(sql.MAX), toNullableString(body.profileImage || body.ProfileImage || body.photoData || body.PhotoData))
                     .input('permissions', sql.NVarChar(sql.MAX), permissionsValue)
-                    .input('ssn', sql.NVarChar, toNullableString(body.ssn || body.SSN))
+                    .input('ssn', sql.NVarChar, usersCopy('SSN'))
                     .input('title', sql.NVarChar, toNullableString(body.title || body.Title))
-                    .input('emergencyContactName', sql.NVarChar, toNullableString(body.emergencyContactName || body.EmergencyContactName))
-                    .input('emergencyContactRelationship', sql.NVarChar, toNullableString(body.emergencyContactRelationship || body.EmergencyContactRelationship))
-                    .input('emergencyContactPhone', sql.NVarChar, toNullableString(body.emergencyContactPhone || body.EmergencyContactPhone))
-                    .input('emergencyContactEmail', sql.NVarChar, toNullableString(body.emergencyContactEmail || body.EmergencyContactEmail))
-                    .input('nextReviewDate', sql.Date, toNullableDate(body.nextReviewDate || body.NextReviewDate))
+                    .input('emergencyContactName', sql.NVarChar, usersCopy('EmergencyContactName'))
+                    .input('emergencyContactRelationship', sql.NVarChar, usersCopy('EmergencyContactRelationship'))
+                    .input('emergencyContactPhone', sql.NVarChar, usersCopy('EmergencyContactPhone'))
+                    .input('emergencyContactEmail', sql.NVarChar, usersCopy('EmergencyContactEmail'))
+                    .input('nextReviewDate', sql.Date, usersCopy('NextReviewDate'))
                     .input('officeLocation', sql.NVarChar, toNullableString(body.officeLocation || body.OfficeLocation))
                     .input('directSupervisor', sql.NVarChar, toNullableString(body.directSupervisor || body.DirectSupervisor))
-                    .input('separationDate', sql.Date, toNullableDate(body.separationDate || body.SeparationDate))
-                    .input('separationReason', sql.NVarChar, toNullableString(body.separationReason || body.SeparationReason))
+                    .input('separationDate', sql.Date, usersCopy('SeparationDate'))
+                    .input('separationReason', sql.NVarChar, usersCopy('SeparationReason'))
                     .input('photoFileName', sql.NVarChar, toNullableString(body.photoFileName || body.PhotoFileName))
-                    .input('documents', sql.NVarChar(sql.MAX), documentsValue)
+                    .input('documents', sql.NVarChar(sql.MAX), usersCopy('Documents'))
                     .input('hrInfo', sql.NVarChar(sql.MAX), hrInfoValue)
                     .input('failedLoginAttempts', sql.Int, toNullableNumber(body.failedLoginAttempts || body.FailedLoginAttempts) ?? 0)
                     .input('isActive', sql.Bit, body.isActive === undefined && body.IsActive === undefined ? 1 : toBooleanBit(body.isActive ?? body.IsActive))
@@ -833,7 +988,7 @@ module.exports = async function (context, req) {
                             EmergencyContactName, EmergencyContactRelationship, EmergencyContactPhone,
                             EmergencyContactEmail, NextReviewDate, OfficeLocation, DirectSupervisor,
                             SeparationDate, SeparationReason, PhotoFileName, Documents${hasUsersHrInfoColumn ? ', HRInfo' : ''},
-                            FailedLoginAttempts, IsActive, IsOnline, LastSeen, RoleId${hasUsersSubscriptionId ? ', SubscriptionId' : ''})
+                            FailedLoginAttempts, IsActive, IsOnline, LastSeen, RoleId${hasUsersSubscriptionId ? ', SubscriptionId' : ''}${hasCanSignIn ? ', CanSignIn' : ''}${hasOnStaff ? ', OnStaff' : ''})
                             OUTPUT INSERTED.Id
                             VALUES (@username, @passwordHash, @firstName, @middleName, @lastName, @gender, @dateOfBirth,
                             @personalEmail, @workEmail, @homePhone, @cellPhone, @address, @city, @state, @zipCode,
@@ -842,10 +997,11 @@ module.exports = async function (context, req) {
                             @emergencyContactName, @emergencyContactRelationship, @emergencyContactPhone,
                             @emergencyContactEmail, @nextReviewDate, @officeLocation, @directSupervisor,
                             @separationDate, @separationReason, @photoFileName, @documents${hasUsersHrInfoColumn ? ', @hrInfo' : ''},
-                            @failedLoginAttempts, @isActive, @isOnline, @lastSeen, @roleId${hasUsersSubscriptionId ? `, (SELECT TOP 1 SubscriptionId FROM Users WHERE Id = @${TENANT_PARAM})` : ''})`);
+                            @failedLoginAttempts, @isActive, @isOnline, @lastSeen, @roleId${hasUsersSubscriptionId ? `, (SELECT TOP 1 SubscriptionId FROM Users WHERE Id = @${TENANT_PARAM})` : ''}${hasCanSignIn ? ', @canSignIn' : ''}${hasOnStaff ? ', @onStaff' : ''})`);
 
                 const userId = result.recordset[0].Id;
 
+                if (privateStore) await savePrivateInfo(() => new sql.Request(transaction), userId, privateInput, callerUserId, false);
                 await upsertNormalizedHrInfoAndBenefits(transaction, userId, hrInfoValue);
                 await replaceUserPermissionRows(transaction, userId, permissionsValue);
 
@@ -859,7 +1015,7 @@ module.exports = async function (context, req) {
                 }
 
                 await transaction.commit();
-                context.res = { status: 201, headers, body: { id: userId, message: 'User created' } };
+                context.res = { status: 201, headers, body: { id: userId, username: newUsername, message: 'User created' } };
             } catch (e) {
                 await transaction.rollback();
                 throw e;
@@ -885,6 +1041,122 @@ module.exports = async function (context, req) {
             }
             const restrictedSelf = isSelf && !actorCanEditOthers;
             const actorCanManagePermissions = actorIsManager || await permissions.can(pool, req, 'users', 'manage_permissions');
+
+            // Logins & Access: sign-in name, access level, password, "can sign in" and "on staff".
+            if (body && (body.accessOnly === true || String(body.accessOnly || '').toLowerCase() === 'true')) {
+                if (!actorCanEditOthers) {
+                    context.res = { status: 403, headers, body: { error: "You don't have permission to change sign-in details.", code: 'PERMISSION_DENIED' } };
+                    return;
+                }
+                const accessColumns = await getTableColumns(pool, 'Users');
+                const sets = [];
+                const request = pool.request().input('id', sql.Int, Number(id));
+                const result = { Id: Number(id) };
+                const mentions = (camel, pascal) => hasOwn(body, camel) || hasOwn(body, pascal);
+                const targetIsAdminAccount = isPlatformAdminName(target.Username);
+
+                if (mentions('username', 'Username')) {
+                    const wanted = String(body.username ?? body.Username ?? '').trim();
+                    if (wanted.toLowerCase() !== String(target.Username || '').toLowerCase()) {
+                        if (targetIsAdminAccount || isPlatformAdminName(wanted)) {
+                            context.res = { status: 400, headers, body: { error: "The admin account's sign-in name can't be changed or reused." } };
+                            return;
+                        }
+                        if (!USERNAME_PATTERN.test(wanted)) {
+                            context.res = { status: 400, headers, body: { error: 'Sign-in names are 3 to 50 letters, numbers, dots, dashes, underscores or @.' } };
+                            return;
+                        }
+                        const taken = await pool.request().input('wanted', sql.NVarChar(50), wanted).input('id', sql.Int, Number(id))
+                            .query('SELECT TOP 1 Id FROM Users WHERE LOWER(Username) = LOWER(@wanted) AND Id <> @id');
+                        if (taken.recordset && taken.recordset.length) {
+                            context.res = { status: 409, headers, body: { error: 'That sign-in name is already taken. Try another.', code: 'USERNAME_TAKEN' } };
+                            return;
+                        }
+                        request.input('username', sql.NVarChar(50), wanted);
+                        sets.push('Username = @username');
+                        result.Username = wanted;
+                    }
+                }
+
+                if (mentions('role', 'Role')) {
+                    const wantedRole = normalizeRoleValue(body.role ?? body.Role, null);
+                    if (!wantedRole) {
+                        context.res = { status: 400, headers, body: { error: 'Choose an access level.' } };
+                        return;
+                    }
+                    if (String(wantedRole).toLowerCase() !== String(target.Role || '').toLowerCase()) {
+                        if (!actorCanManagePermissions) {
+                            context.res = { status: 403, headers, body: { error: 'Only an admin or manager can change access levels.', code: 'PERMISSION_DENIED' } };
+                            return;
+                        }
+                        if ((permissions.isAdminRole(wantedRole) || permissions.isAdminRole(target.Role)) && !actorIsAdmin(actor)) {
+                            context.res = { status: 403, headers, body: { error: 'Only an admin can give or take away the admin access level.', code: 'PERMISSION_DENIED' } };
+                            return;
+                        }
+                        if (isSelf) {
+                            context.res = { status: 400, headers, body: { error: "You can't change your own access level." } };
+                            return;
+                        }
+                        request.input('role', sql.NVarChar(50), wantedRole);
+                        sets.push('Role = @role');
+                        result.Role = wantedRole;
+                    }
+                }
+
+                let turnedSignInOff = false;
+                for (const [camel, pascal] of [['canSignIn', 'CanSignIn'], ['onStaff', 'OnStaff']]) {
+                    if (!mentions(camel, pascal)) continue;
+                    if (!hasColumn(accessColumns, pascal)) {
+                        context.res = { status: 503, headers, body: { error: 'Run database/employee-hr-migration.sql first.', code: 'EMPLOYEE_SPLIT_MISSING' } };
+                        return;
+                    }
+                    const on = toBooleanBit(body[camel] ?? body[pascal]);
+                    if (camel === 'canSignIn' && !on && (isSelf || targetIsAdminAccount)) {
+                        context.res = { status: 400, headers, body: { error: isSelf ? "You can't turn off your own sign-in." : "The admin account's sign-in can't be turned off." } };
+                        return;
+                    }
+                    request.input(camel, sql.Bit, on ? 1 : 0);
+                    sets.push(`${pascal} = @${camel}`);
+                    result[pascal] = on;
+                    if (camel === 'canSignIn' && !on) turnedSignInOff = true;
+                }
+
+                const accessPassword = body.newPassword ?? body.NewPassword;
+                if (accessPassword !== undefined && accessPassword !== null && accessPassword !== '') {
+                    const passwordProblem = validateNewPassword(accessPassword);
+                    if (passwordProblem) {
+                        context.res = { status: 400, headers, body: { error: passwordProblem } };
+                        return;
+                    }
+                    request.input('passwordHash', sql.NVarChar, hashPassword(accessPassword));
+                    sets.push('PasswordHash = @passwordHash');
+                    if (hasColumn(accessColumns, 'FailedLoginAttempts')) sets.push('FailedLoginAttempts = 0');
+                    result.passwordChanged = true;
+                }
+
+                if (!sets.length) {
+                    context.res = { status: 200, headers, body: { message: 'Nothing to change', user: result } };
+                    return;
+                }
+                if (hasColumn(accessColumns, 'ModifiedDate')) sets.push('ModifiedDate = GETUTCDATE()');
+                await request.query(`UPDATE Users SET ${sets.join(', ')} WHERE Id = @id`);
+
+                if (turnedSignInOff) {
+                    // Sign them out everywhere: the app checks this and returns to the sign-in page.
+                    try {
+                        await pool.request().input('id', sql.Int, Number(id)).input('by', sql.NVarChar(120), String((actor && actor.username) || '').slice(0, 120))
+                            .query(`IF OBJECT_ID('dbo.UserLoginSessions', 'U') IS NOT NULL
+                                UPDATE dbo.UserLoginSessions SET IsActive = 0, LogoutAt = SYSUTCDATETIME(), LastSeenAt = SYSUTCDATETIME(),
+                                    LogoutReason = 'forced_logout', ForcedLogoutAt = SYSUTCDATETIME(), ForcedBy = @by, ModifiedDate = SYSUTCDATETIME()
+                                WHERE UserId = @id AND IsActive = 1`);
+                        result.signedOut = true;
+                    } catch (signOutError) {
+                        context.log.warn('Could not end sessions after turning sign-in off:', signOutError.message);
+                    }
+                }
+                context.res = { status: 200, headers, body: { message: 'Sign-in details updated', user: result } };
+                return;
+            }
             const requestedRole = body ? (body.role ?? body.Role) : undefined;
             if (actorCanManagePermissions && requestedRole && permissions.isAdminRole(requestedRole) && !actorIsAdmin(actor)) {
                 const current = await pool.request().input('id', sql.Int, id).query('SELECT Role FROM Users WHERE Id = @id');
@@ -934,7 +1206,13 @@ module.exports = async function (context, req) {
                     context.res = { status: 403, headers, body: { error: 'Ask a manager to change this part of your profile.', code: 'PERMISSION_DENIED' } };
                     return;
                 }
-                const changed = await updateOwnProfile(pool, id, body || {}, userColumns);
+                let changed = 0;
+                try {
+                    changed = await updateOwnProfile(pool, id, body || {}, userColumns, await hasPrivateStore(pool));
+                } catch (problem) {
+                    if (problem instanceof InputProblem) { context.res = { status: 400, headers, body: { error: problem.message } }; return; }
+                    throw problem;
+                }
                 context.res = changed > 0 || !body
                     ? { status: 200, headers, body: { message: 'Profile updated', user: { Id: Number(id) } } }
                     : { status: 200, headers, body: { message: 'Nothing to change', user: { Id: Number(id) } } };
@@ -1101,6 +1379,15 @@ module.exports = async function (context, req) {
             // Only mutate UserClinics when clinics are explicitly supplied or caller explicitly requests clearing.
             const shouldUpdateClinics = clearClinicsRequested || (hasClinicFields && clinicIds.length > 0);
             const lifecycleState = resolveScheduleLifecycleState(body);
+            let privateInput;
+            try {
+                privateInput = readPrivateValues(body);
+            } catch (problem) {
+                if (problem instanceof InputProblem) { context.res = { status: 400, headers, body: { error: problem.message } }; return; }
+                throw problem;
+            }
+            const privateStore = await hasPrivateStore(pool);
+            const usersCopy = (column) => (privateStore ? null : privateInput.values[column]);
 
             const transaction = new sql.Transaction(pool);
             await transaction.begin();
@@ -1111,16 +1398,16 @@ module.exports = async function (context, req) {
                     .input('firstName', sql.NVarChar, toNullableString(body.firstName || body.FirstName))
                     .input('middleName', sql.NVarChar, toNullableString(body.middleName || body.MiddleName))
                     .input('lastName', sql.NVarChar, toNullableString(body.lastName || body.LastName))
-                    .input('gender', sql.NVarChar, toNullableString(body.gender || body.Gender))
-                    .input('dateOfBirth', sql.Date, toNullableDate(body.dateOfBirth || body.DateOfBirth))
-                    .input('personalEmail', sql.NVarChar, toNullableString(body.personalEmail || body.PersonalEmail))
+                    .input('gender', sql.NVarChar, usersCopy('Gender'))
+                    .input('dateOfBirth', sql.Date, usersCopy('DateOfBirth'))
+                    .input('personalEmail', sql.NVarChar, usersCopy('PersonalEmail'))
                     .input('workEmail', sql.NVarChar, toNullableString(body.workEmail || body.WorkEmail))
-                    .input('homePhone', sql.NVarChar, toNullableString(body.homePhone || body.HomePhone))
+                    .input('homePhone', sql.NVarChar, usersCopy('HomePhone'))
                     .input('cellPhone', sql.NVarChar, toNullableString(body.cellPhone || body.CellPhone))
-                    .input('address', sql.NVarChar, toNullableString(body.address || body.Address))
-                    .input('city', sql.NVarChar, toNullableString(body.city || body.City))
-                    .input('state', sql.NVarChar, toNullableString(body.state || body.State))
-                    .input('zipCode', sql.NVarChar, toNullableString(body.zipCode || body.ZipCode))
+                    .input('address', sql.NVarChar, usersCopy('Address'))
+                    .input('city', sql.NVarChar, usersCopy('City'))
+                    .input('state', sql.NVarChar, usersCopy('State'))
+                    .input('zipCode', sql.NVarChar, usersCopy('ZipCode'))
                     .input('jobTitle', sql.NVarChar, toNullableString(body.jobTitle || body.JobTitle))
                     .input('staffType', sql.NVarChar, normalizeStaffType(body.staffType || body.StaffType, null))
                     .input('employeeType', sql.NVarChar, normalizeEmployeeType(body.employeeType || body.EmployeeType, null))
@@ -1128,24 +1415,24 @@ module.exports = async function (context, req) {
                     .input('employeeStatus', sql.NVarChar, normalizeEmployeeStatus(body.employeeStatus || body.EmployeeStatus, null))
                     .input('role', sql.NVarChar, normalizeRoleValue(body.role || body.Role, null))
                     .input('hireDate', sql.Date, toNullableDate(body.hireDate || body.HireDate))
-                    .input('hourlyRate', sql.Decimal(10,2), toNullableNumber(body.hourlyRate || body.HourlyRate))
-                    .input('salary', sql.Decimal(12,2), toNullableNumber(body.salary || body.Salary))
+                    .input('hourlyRate', sql.Decimal(10,2), usersCopy('HourlyRate'))
+                    .input('salary', sql.Decimal(12,2), usersCopy('Salary'))
                     .input('color', sql.NVarChar, toNullableString(body.color || body.Color))
                     .input('profileImage', sql.NVarChar(sql.MAX), toNullableString(body.profileImage || body.ProfileImage || body.photoData || body.PhotoData))
                     .input('permissions', sql.NVarChar(sql.MAX), permissionsValue)
-                    .input('ssn', sql.NVarChar, toNullableString(body.ssn || body.SSN))
+                    .input('ssn', sql.NVarChar, usersCopy('SSN'))
                     .input('title', sql.NVarChar, toNullableString(body.title || body.Title))
-                    .input('emergencyContactName', sql.NVarChar, toNullableString(body.emergencyContactName || body.EmergencyContactName))
-                    .input('emergencyContactRelationship', sql.NVarChar, toNullableString(body.emergencyContactRelationship || body.EmergencyContactRelationship))
-                    .input('emergencyContactPhone', sql.NVarChar, toNullableString(body.emergencyContactPhone || body.EmergencyContactPhone))
-                    .input('emergencyContactEmail', sql.NVarChar, toNullableString(body.emergencyContactEmail || body.EmergencyContactEmail))
-                    .input('nextReviewDate', sql.Date, toNullableDate(body.nextReviewDate || body.NextReviewDate))
+                    .input('emergencyContactName', sql.NVarChar, usersCopy('EmergencyContactName'))
+                    .input('emergencyContactRelationship', sql.NVarChar, usersCopy('EmergencyContactRelationship'))
+                    .input('emergencyContactPhone', sql.NVarChar, usersCopy('EmergencyContactPhone'))
+                    .input('emergencyContactEmail', sql.NVarChar, usersCopy('EmergencyContactEmail'))
+                    .input('nextReviewDate', sql.Date, usersCopy('NextReviewDate'))
                     .input('officeLocation', sql.NVarChar, toNullableString(body.officeLocation || body.OfficeLocation))
                     .input('directSupervisor', sql.NVarChar, toNullableString(body.directSupervisor || body.DirectSupervisor))
-                    .input('separationDate', sql.Date, toNullableDate(body.separationDate || body.SeparationDate))
-                    .input('separationReason', sql.NVarChar, toNullableString(body.separationReason || body.SeparationReason))
+                    .input('separationDate', sql.Date, usersCopy('SeparationDate'))
+                    .input('separationReason', sql.NVarChar, usersCopy('SeparationReason'))
                     .input('photoFileName', sql.NVarChar, toNullableString(body.photoFileName || body.PhotoFileName))
-                    .input('documents', sql.NVarChar(sql.MAX), documentsValue)
+                    .input('documents', sql.NVarChar(sql.MAX), usersCopy('Documents'))
                     .input('hrInfo', sql.NVarChar(sql.MAX), hrInfoValue)
                     .input('failedLoginAttempts', sql.Int, toNullableNumber(body.failedLoginAttempts || body.FailedLoginAttempts) ?? 0)
                     .input('isActive', sql.Bit, body.isActive === undefined && body.IsActive === undefined ? null : toBooleanBit(body.isActive || body.IsActive))
@@ -1204,6 +1491,8 @@ module.exports = async function (context, req) {
                     context.res = { status: 404, headers, body: { error: 'User not found or not updated' } };
                     return;
                 }
+
+                if (privateStore) await savePrivateInfo(() => new sql.Request(transaction), id, privateInput, actor && actor.id, false);
 
                 if (shouldUpdateClinics) {
                     await new sql.Request(transaction)

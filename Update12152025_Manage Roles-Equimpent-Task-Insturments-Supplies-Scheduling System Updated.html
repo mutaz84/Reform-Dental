@@ -884,7 +884,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261202-private-fields-v233';
+                const buildVersion = '20261202-team-access-v234';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -1639,6 +1639,7 @@
     <script src="forms-templates.js?v=20261201-forms-v232" defer></script>
     <script src="forms-qr.js?v=20261201-forms-v232" defer></script>
     <script src="forms-builder.js?v=20261201-forms-v232" defer></script>
+    <script src="access-manager.js?v=20261202-team-access-v234" defer></script>
     <script>
     /* Patient Forms page: connects the app (permissions, office details, old Stationary designs) to the builder. */
     (function () {
@@ -1928,11 +1929,11 @@
                         </button>
                         <button id="manageUsersMenuItem" onclick="openUserManagement(); toggleSettingsMenu();" style="width: 100%; text-align: left; padding: 0.75rem 1rem; background: none; border: none; color: var(--text-primary); cursor: pointer; display: none; transition: background 0.2s;" onmouseover="this.style.background='var(--bg-secondary)'" onmouseout="this.style.background='none'">
                             <i class="fas fa-users-cog" style="margin-right: 0.75rem; width: 20px; color: var(--accent-primary);"></i>
-                            <span>Manage Users</span>
+                            <span>Team</span>
                         </button>
                         <button id="manageLoginsMenuItem" onclick="openLoginManager(); toggleSettingsMenu();" style="width: 100%; text-align: left; padding: 0.75rem 1rem; background: none; border: none; color: var(--text-primary); cursor: pointer; display: none; transition: background 0.2s;" onmouseover="this.style.background='var(--bg-secondary)'" onmouseout="this.style.background='none'">
                             <i class="fas fa-user-shield" style="margin-right: 0.75rem; width: 20px; color: #0284c7;"></i>
-                            <span>Manage Logins</span>
+                            <span>Logins &amp; Access</span>
                         </button>
                         <button id="manageRolesMenuItem" onclick="openRolesManagement(); toggleSettingsMenu();" style="width: 100%; text-align: left; padding: 0.75rem 1rem; background: none; border: none; color: var(--text-primary); cursor: pointer; display: none; transition: background 0.2s;" onmouseover="this.style.background='var(--bg-secondary)'" onmouseout="this.style.background='none'">
                             <i class="fas fa-user-tag" style="margin-right: 0.75rem; width: 20px; color: #10b981;"></i>
@@ -13212,6 +13213,7 @@
             try {
                 let sessionUser = null;
 
+                let loginRefusalMessage = '';
                 // Try API login first (secure - passwords checked server-side)
                 try {
                     const configuredApiBase = (typeof window.API_BASE_URL === 'string' && window.API_BASE_URL.trim())
@@ -13226,6 +13228,7 @@
                     });
 
                     const result = await response.json().catch(() => null);
+                    if (!response.ok && result && result.code === 'SIGN_IN_OFF') loginRefusalMessage = result.error || '';
 
                     if (response.ok && result && result.success && result.user) {
                         console.log('? API login successful');
@@ -13337,7 +13340,7 @@
                     errorDiv.style.background = '#f8d7da';
                     errorDiv.style.borderColor = '#f5c6cb';
                     errorDiv.style.color = '#721c24';
-                    errorDiv.textContent = 'Invalid username or password. Please try again.';
+                    errorDiv.textContent = loginRefusalMessage || 'Invalid username or password. Please try again.';
                 }
             } finally {
                 if (!didLogin) {
@@ -13538,7 +13541,7 @@
                 icon: 'fa-users',
                 color: '#3b82f6',
                 permissions: {
-                    view_all: { label: 'View All Users', description: 'Open Manage Users and Manage Logins' },
+                    view_all: { label: 'View All Users', description: 'Open Team and Logins & Access' },
                     create: { label: 'Add Users', description: 'Add new employees' },
                     edit: { label: 'Edit Users', description: 'Read: open other people’s profiles and see HR and pay details. Full: also change them.' },
                     delete: { label: 'Delete Users', description: 'Remove users (except admin)' },
@@ -14102,6 +14105,8 @@
                 isOnline: userData.isOnline === true,
                 lastSeen: userData.lastSeen || null,
                 failedLoginAttempts: Number(userData.failedLoginAttempts || 0) || 0,
+                ...(typeof userData.canSignIn === 'boolean' ? { canSignIn: userData.canSignIn } : {}),
+                ...(typeof userData.onStaff === 'boolean' ? { onStaff: userData.onStaff } : {}),
 
                 Id: resolvedRecordId,
                 Username: normalizedUsername,
@@ -15037,12 +15042,16 @@
             }
         }
 
-        function openLoginManager() {
+        function openLoginManager(tab) {
             const modal = document.getElementById('loginAuditModal');
             if (!modal) return;
             ensureUnifiedRightRailExpandedForModal();
             modal.style.display = 'flex';
-            renderLoginAuditPanel();
+            if (window.rdAccess && typeof window.rdAccess.show === 'function') {
+                window.rdAccess.show(tab === 'history' ? 'history' : 'accounts');
+            } else {
+                renderLoginAuditPanel();
+            }
         }
 
         function closeLoginManager() {
@@ -15622,7 +15631,56 @@
                 passwordInput.required = addUserModalMode !== 'edit';
                 passwordInput.placeholder = addUserModalMode === 'edit' ? 'Leave blank to keep existing password' : 'Enter password';
             }
+            if (typeof window.rdApplySigninMode === 'function') window.rdApplySigninMode(addUserModalMode);
         }
+
+        // Team form: sign-in fields show only when adding someone who will sign in. When editing,
+        // sign-in is managed in Logins & Access (the fields stay filled so saving keeps them).
+        window.rdApplySigninMode = function (mode, user) {
+            const isEdit = (mode || addUserModalMode) === 'edit';
+            const box = document.getElementById('newCanSignIn');
+            const fieldsRow = document.getElementById('rdSigninFieldsRow');
+            const levelGroup = document.getElementById('rdAccessLevelGroup');
+            const help = document.getElementById('rdSigninHelp');
+            const note = document.getElementById('rdSigninEditNote');
+            const status = document.getElementById('rdSigninEditStatus');
+            const usernameInput = document.getElementById('newUsername');
+            const passwordInput = document.getElementById('newPassword');
+            if (!box || !fieldsRow) return;
+            const boxLabel = box.closest('label');
+            if (isEdit) {
+                const subject = user || (loadUsers() || {})[addUserOriginalUsername] || {};
+                const signsIn = subject.canSignIn !== false;
+                window.__rdEditingUsername = String(subject.username || addUserOriginalUsername || '');
+                if (boxLabel) boxLabel.style.setProperty('display', 'none', 'important');
+                if (help) help.style.display = 'none';
+                if (note) note.style.display = '';
+                if (status) status.textContent = signsIn
+                    ? `Signs in as "${window.__rdEditingUsername}" with ${String(subject.role || 'user')} access.`
+                    : 'No sign-in: this person can\'t use the app.';
+                fieldsRow.style.display = 'none';
+                if (levelGroup) levelGroup.style.display = 'none';
+                if (usernameInput) usernameInput.required = false;
+                if (passwordInput) passwordInput.required = false;
+                return;
+            }
+            const signsIn = box.checked;
+            if (boxLabel) boxLabel.style.setProperty('display', 'flex', 'important');
+            if (help) help.style.display = signsIn ? 'none' : '';
+            if (note) note.style.display = 'none';
+            fieldsRow.style.display = signsIn ? '' : 'none';
+            if (levelGroup) levelGroup.style.display = signsIn ? '' : 'none';
+            if (usernameInput) usernameInput.required = signsIn;
+            if (passwordInput) passwordInput.required = signsIn;
+        };
+
+        window.rdOpenAccessFor = function (username) {
+            const who = username || window.__rdEditingUsername || '';
+            if (typeof window.openLoginManager === 'function') window.openLoginManager('accounts');
+            if (who && window.rdAccess && typeof window.rdAccess.openEditor === 'function') {
+                setTimeout(() => window.rdAccess.openEditor(who), 120);
+            }
+        };
 
         function setTopTabsCreateUserVisibility(isVisible) {
             const tabsList = document.getElementById('rdViewTabsList');
@@ -15828,9 +15886,10 @@
             const isEditMode = addUserModalMode === 'edit';
             
             // Get all form values
-            const username = document.getElementById('newUsername').value.trim();
+            let username = document.getElementById('newUsername').value.trim();
             const password = document.getElementById('newPassword').value;
-            const role = document.getElementById('newRole').value;
+            const role = (!document.getElementById('newCanSignIn') || document.getElementById('newCanSignIn').checked || addUserModalMode === 'edit')
+                ? document.getElementById('newRole').value : 'user';
             const errorDiv = document.getElementById('createUserError');
             
             // Personal Information
@@ -15877,6 +15936,21 @@
             const emergencyContactPhone = document.getElementById('emergencyContactPhone').value.trim();
             const emergencyContactEmail = document.getElementById('emergencyContactEmail').value.trim();
             
+            // Someone added without a login gets a sign-in name they never see.
+            const canSignInBox = document.getElementById('newCanSignIn');
+            const addingWithoutLogin = !isEditMode && !!canSignInBox && !canSignInBox.checked;
+            if (addingWithoutLogin && !username) {
+                const namePart = [firstName, lastName].map((p) => String(p || '').toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean).join('.').slice(0, 36) || 'team';
+                const randomPart = Array.from(crypto.getRandomValues(new Uint8Array(3))).map((b) => b.toString(16).padStart(2, '0')).join('');
+                username = `${namePart}.${randomPart}`;
+                document.getElementById('newUsername').value = username;
+            }
+            if (ssn && ssn.replace(/\D/g, '').length !== 4) {
+                errorDiv.style.display = 'block';
+                errorDiv.textContent = 'Enter only the last 4 digits of the SSN/EIN.';
+                return;
+            }
+
             // Validate
             if (username.length < 3) {
                 errorDiv.style.display = 'block';
@@ -15884,7 +15958,7 @@
                 return;
             }
             
-            if (!isEditMode && password.length < 6) {
+            if (!isEditMode && !addingWithoutLogin && password.length < 6) {
                 errorDiv.style.display = 'block';
                 errorDiv.textContent = 'Password must be at least 6 characters long.';
                 return;
@@ -15966,6 +16040,10 @@
                 modifiedDate: new Date().toISOString(),
                 failedLoginAttempts: 0
             };
+            if (!isEditMode) {
+                userDraft.canSignIn = !addingWithoutLogin;
+                userDraft.onStaff = true;
+            }
 
             const selectedDutyIds = getSelectedDutyIds();
             const selectedComplianceIds = (typeof getSelectedComplianceIds === 'function')
@@ -16543,6 +16621,11 @@
                 return userMatchesSelectedClinic(user, rawApiUser);
             });
 
+            // Logins that aren't employees (owner, accountant) only show under "Not on staff".
+            records = summaryFilter === 'notstaff'
+                ? records.filter(({ user }) => user.onStaff === false)
+                : records.filter(({ user }) => user.onStaff !== false);
+
             // Hide archived (Inactive / Terminated) by default
             if (hideArchived && !statusFilter) {
                 records = records.filter(({ user }) => {
@@ -16621,6 +16704,7 @@
             else if (summaryFilter === 'leave') activeFilters.push('On Leave');
             else if (summaryFilter === 'inactive') activeFilters.push('Archived/Inactive');
             else if (summaryFilter === 'admins') activeFilters.push('Admins');
+            else if (summaryFilter === 'notstaff') activeFilters.push('Not on staff');
 
             const activeHost = document.getElementById('usersActiveFilters');
             if (activeHost) {
@@ -16637,13 +16721,14 @@
             // Summary KPI cards
             const summaryHost = document.getElementById('usersSummaryCards');
             if (summaryHost) {
-                const allActive = allUsernames.filter((u) => String(usersDict[u]?.employeeStatus || 'Active') === 'Active').length;
-                const allLeave  = allUsernames.filter((u) => String(usersDict[u]?.employeeStatus || '') === 'On Leave').length;
-                const allInactive = allUsernames.filter((u) => {
+                const allNotStaff = allUsernames.filter((u) => usersDict[u]?.onStaff === false).length;
+                const staffUsernames = allUsernames.filter((u) => usersDict[u]?.onStaff !== false);
+                const allActive = staffUsernames.filter((u) => String(usersDict[u]?.employeeStatus || 'Active') === 'Active').length;
+                const allLeave  = staffUsernames.filter((u) => String(usersDict[u]?.employeeStatus || '') === 'On Leave').length;
+                const allInactive = staffUsernames.filter((u) => {
                     const s = String(usersDict[u]?.employeeStatus || '').toLowerCase();
                     return s === 'inactive' || s === 'terminated' || s === 'archived';
                 }).length;
-                const allAdmins = allUsernames.filter((u) => String(usersDict[u]?.role || '').toLowerCase() === 'admin').length;
                 const cardStyle = (active) => `padding:0.7rem 0.85rem; border:2px solid ${active ? 'var(--accent-primary)' : 'var(--border-color)'}; border-radius:10px; background:${active ? 'rgba(14,165,233,0.07)' : 'var(--bg-secondary)'}; text-align:left; cursor:pointer; transition:border-color 0.15s, background 0.15s;`;
                 summaryHost.innerHTML = `
                     <button type="button" onclick="setUsersSummaryFilter('active')" style="${cardStyle(summaryFilter === 'active')}">
@@ -16658,9 +16743,9 @@
                         <div style="font-size:0.72rem; color:var(--text-secondary);">Archived / Inactive</div>
                         <div style="font-size:1.15rem; font-weight:700; color:#6b7280;">${allInactive}</div>
                     </button>
-                    <button type="button" onclick="setUsersSummaryFilter('admins')" style="${cardStyle(summaryFilter === 'admins')}">
-                        <div style="font-size:0.72rem; color:var(--text-secondary);">Admins</div>
-                        <div style="font-size:1.15rem; font-weight:700; color:#ef4444;">${allAdmins}</div>
+                    <button type="button" onclick="setUsersSummaryFilter('notstaff')" style="${cardStyle(summaryFilter === 'notstaff')}" title="Logins that aren't employees">
+                        <div style="font-size:0.72rem; color:var(--text-secondary);">Not on staff</div>
+                        <div style="font-size:1.15rem; font-weight:700; color:#6366f1;">${allNotStaff}</div>
                     </button>
                 `;
             }
@@ -16718,7 +16803,10 @@
                         <div class="equipment-card-meta">
                             <span class="equipment-badge"><i class="fas fa-id-badge" style="opacity:0.8; margin-right:0.35rem;"></i>${esc(user.jobTitle || 'No job title')}</span>
                             <span class="equipment-badge" style="background:${sColor}20; color:${sColor}; border-color:${sColor}40;">${esc(status)}</span>
-                            <span class="equipment-badge"><i class="fas fa-at" style="opacity:0.8; margin-right:0.35rem;"></i>${esc(username)}</span>
+                            ${user.canSignIn === false
+                                ? '<span class="equipment-badge" title="Can\'t sign in. Give them a login in Logins &amp; Access." style="background:#f3f4f6; color:#4b5563;"><i class="fas fa-user-slash" style="opacity:0.8; margin-right:0.35rem;"></i>No sign-in</span>'
+                                : `<span class="equipment-badge"><i class="fas fa-at" style="opacity:0.8; margin-right:0.35rem;"></i>${esc(username)}</span>`}
+                            ${user.onStaff === false ? '<span class="equipment-badge" style="background:#eef2ff; color:#4338ca;">Not on staff</span>' : ''}
                         </div>
                         <div class="equipment-card-lines">
                             ${officeMarkup}
@@ -16728,7 +16816,7 @@
                         </div>
                         <div class="equipment-card-actions" onclick="event.stopPropagation();">
                             <div class="equipment-card-quick-actions">
-                                <button type="button" class="equipment-action-btn act-credentials" onclick="event.stopPropagation(); window.__triggerUserAction('credentials','${encUsername}','${encUserId}',event);" title="Manage Credentials">
+                                <button type="button" class="equipment-action-btn act-credentials" onclick="event.stopPropagation(); window.__triggerUserAction('credentials','${encUsername}','${encUserId}',event);" title="Sign-in (Logins &amp; Access)">
                                     <i class="fas fa-key"></i>
                                 </button>
                                 <button type="button" class="equipment-action-btn act-hr" onclick="event.stopPropagation(); window.__triggerUserAction('hr','${encUsername}','${encUserId}',event);" title="HR Info">
@@ -16917,7 +17005,8 @@
             }
 
             if (action === 'credentials') {
-                if (typeof openUserCredentialsModal === 'function') openUserCredentialsModal(effectiveUsername, normalizedUserId);
+                if (typeof window.rdOpenAccessFor === 'function' && window.rdAccess) window.rdOpenAccessFor(effectiveUsername);
+                else if (typeof openUserCredentialsModal === 'function') openUserCredentialsModal(effectiveUsername, normalizedUserId);
                 return;
             }
 
@@ -18549,7 +18638,7 @@
                             <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">Last Name</label><input id="viewUserLastName" type="text" value="${escapeUserViewValue(user.lastName || '')}" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"></div>
                             <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">Gender</label><input id="viewUserGender" type="text" value="${escapeUserViewValue(user.gender || '')}" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"></div>
                             <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">Date of Birth</label><input id="viewUserDateOfBirth" type="date" value="${escapeUserViewValue(normalizeDateInput(user.dateOfBirth || user.DateOfBirth || ''))}" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"></div>
-                            <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">SSN</label><input id="viewUserSSN" type="text" value="${escapeUserViewValue(user.ssn || '')}" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"></div>
+                            <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">SSN (last 4)</label><input id="viewUserSSN" type="text" maxlength="4" inputmode="numeric" value="${escapeUserViewValue(String(user.ssn || '').replace(/\D/g, '').slice(-4))}" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"></div>
                             <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">Status</label><select id="viewUserStatus" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"><option value="Active" ${(user.employeeStatus || 'Active') === 'Active' ? 'selected' : ''}>Active</option><option value="Inactive" ${user.employeeStatus === 'Inactive' ? 'selected' : ''}>Inactive</option><option value="On Leave" ${user.employeeStatus === 'On Leave' ? 'selected' : ''}>On Leave</option><option value="Terminated" ${user.employeeStatus === 'Terminated' ? 'selected' : ''}>Terminated</option></select></div>
                             <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">Department</label><input id="viewUserDepartment" type="text" value="${escapeUserViewValue(user.department || '')}" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"></div>
                             <div><label style="display:block; margin-bottom:0.35rem; color: var(--text-secondary);">Staff Type</label><input id="viewUserStaffType" type="text" value="${escapeUserViewValue(user.staffType || '')}" style="width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:8px; background: var(--card-bg); color: var(--text-primary);"></div>
@@ -19036,7 +19125,8 @@
             document.getElementById('newLastName').value = user.lastName || '';
             document.getElementById('newGender').value = user.gender || '';
             document.getElementById('newDateOfBirth').value = normalizeDateInput(user.dateOfBirth);
-            document.getElementById('newSSN').value = user.ssn || '';
+            document.getElementById('newSSN').value = String(user.ssn || '').replace(/\D/g, '').slice(-4);
+            if (typeof window.rdApplySigninMode === 'function') window.rdApplySigninMode('edit', user);
             document.getElementById('newPersonalEmail').value = user.personalEmail || '';
             document.getElementById('newWorkEmail').value = user.workEmail || '';
             document.getElementById('newHomePhone').value = user.homePhone || '';
@@ -64980,7 +65070,7 @@
                     const user = users[username] || {};
                     // Skip admin account and inactive users
                     const statusValue = String(user.employeeStatus || user.EmployeeStatus || '').trim().toLowerCase();
-                    if (String(username || '').trim().toLowerCase() === 'admin' || statusValue === 'inactive') return;
+                    if (String(username || '').trim().toLowerCase() === 'admin' || statusValue === 'inactive' || user.onStaff === false) return;
 
                     // Determine schedule type from explicit user selection first, then fallback heuristics
                     const staffType = (user.staffType || user.StaffType || '').toString().toLowerCase();
@@ -94496,11 +94586,11 @@ document.addEventListener('keydown', function(e) {
         <div class="modal-header" style="position: sticky; top: 0; z-index: 10; background: var(--card-bg); border-bottom: 1px solid var(--border-color); padding: 1rem 1.5rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem;">
             <h3 style="margin: 0; display: flex; align-items: center; gap: 0.55rem; font-size: 1.15rem;">
                 <i class="fas fa-users-cog" style="color: var(--accent-primary);"></i>
-                User Management
+                Team
             </h3>
             <div style="display:flex; align-items:center; gap:0.6rem;">
                 <button id="usersAddBtn" type="button" class="btn-primary" onclick="openAddUserModal(); return false;" style="display:inline-flex; align-items:center; gap:0.45rem; padding:0.55rem 1.1rem; height:40px; border-radius:8px; font-weight:600; box-shadow:0 2px 8px rgba(0,0,0,0.08);">
-                    <i class="fas fa-user-plus"></i>Add New User
+                    <i class="fas fa-user-plus"></i>Add Team Member
                 </button>
                 <button onclick="closeUserManagement()" style="background: #ef4444; color: white; border: none; width: 40px; height: 40px; border-radius: 8px; font-size: 1.5rem; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background 0.2s;" onmouseover="this.style.background='#dc2626'" onmouseout="this.style.background='#ef4444'" title="Close">&times;</button>
             </div>
@@ -94597,18 +94687,21 @@ document.addEventListener('keydown', function(e) {
         <div class="modal-header" style="position: sticky; top: 0; z-index: 10; background: var(--card-bg); border-bottom: 1px solid var(--border-color); padding: 1.5rem; display: flex; justify-content: space-between; align-items: center;">
             <h3 style="margin: 0; display: flex; align-items: center; gap: 0.5rem;">
                 <i class="fas fa-user-shield" style="color: #0284c7;"></i>
-                Manage Logins
+                Logins &amp; Access
             </h3>
             <button onclick="closeLoginManager()" style="background: #ef4444; color: white; border: none; width: 40px; height: 40px; border-radius: 8px; font-size: 1.5rem; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background 0.2s;" onmouseover="this.style.background='#dc2626'" onmouseout="this.style.background='#ef4444'" title="Close">&times;</button>
         </div>
 
         <div class="modal-body" style="padding: 2rem;">
+            <div class="rda-tabs" role="tablist" data-rd-keep-colors="1"><button type="button" class="rda-tab on" role="tab" aria-selected="true" data-rda-tab="accounts" data-rd-btn="skip"><i class="fas fa-key" style="margin-right:.35rem"></i>Accounts</button><button type="button" class="rda-tab" role="tab" aria-selected="false" data-rda-tab="history" data-rd-btn="skip"><i class="fas fa-history" style="margin-right:.35rem"></i>Sign-in history</button></div>
+            <div id="rdAccessAccountsPane"></div>
+            <div id="rdAccessHistoryPane" style="display:none;">
             <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px; overflow: hidden;">
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); background: linear-gradient(135deg, #0ea5e915, #0284c715);">
                     <div>
                         <div style="font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 0.5rem;">
                             <i class="fas fa-user-shield" style="color: #0284c7;"></i>
-                            Login Manager
+                            Sign-in history
                             <span id="loginAuditApiStatusBadge" style="margin-left: 0.35rem; font-size: 0.7rem; font-weight: 700; padding: 0.15rem 0.5rem; border-radius: 999px; background: #64748b22; color: #64748b;">Checking API</span>
                         </div>
                         <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.2rem;">See who is online, review login history, and force sign-out users.</div>
@@ -94674,6 +94767,7 @@ document.addEventListener('keydown', function(e) {
                         </div>
                     </div>
                 </div>
+            </div>
             </div>
         </div>
     </div>
@@ -94756,10 +94850,10 @@ document.addEventListener('keydown', function(e) {
                             </div>
                             <div class="form-group" style="margin-bottom: 0;">
                                 <label for="newSSN">
-                                    SSN/EIN
-                                    <i class="fas fa-info-circle" style="color: var(--text-tertiary); cursor: help; margin-left: 0.25rem;" title="Social Security Number or Employer Identification Number for tax purposes. This information is encrypted."></i>
+                                    SSN/EIN (last 4)
+                                    <i class="fas fa-info-circle" style="color: var(--text-tertiary); cursor: help; margin-left: 0.25rem;" title="Only the last 4 digits are kept. Your payroll provider keeps the full number."></i>
                                 </label>
-                                <input type="text" id="newSSN" placeholder="XXX-XX-XXXX">
+                                <input type="text" id="newSSN" placeholder="1234" maxlength="4" inputmode="numeric" pattern="[0-9]{4}" autocomplete="off">
                             </div>
                         </div>
                     </div>
@@ -94861,7 +94955,12 @@ document.addEventListener('keydown', function(e) {
                     <!-- Employment Information Section -->
                     <div style="margin-bottom: 1.5rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border-color);">
                         <h5 style="margin: 0 0 1rem 0; color: var(--accent-primary); font-size: 0.95rem;">Employment Information</h5>
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1rem;">
+                        <div id="rdSigninBlock" style="margin-bottom: 1rem; padding: 0.75rem 0.9rem; border: 1px dashed var(--border-color); border-radius: 10px;">
+                            <label style="display:flex !important; flex-direction:row !important; align-items:center !important; gap:0.5rem; margin:0 !important; font-weight:600; color: var(--text-primary); cursor:pointer;"><input type="checkbox" id="newCanSignIn" checked onchange="window.rdApplySigninMode && window.rdApplySigninMode()" style="-webkit-appearance:checkbox !important; appearance:auto !important; width:16px !important; height:16px !important; min-width:16px; margin:0 !important; padding:0 !important; border:0 !important; box-shadow:none !important; background:none !important; accent-color:#0ea5e9; flex:0 0 auto;"> This person can sign in to ReformDental</label>
+                            <div id="rdSigninHelp" style="font-size:0.8rem; color: var(--text-secondary); margin-top:0.3rem;">Leave this off for staff who don't use the app. You can give them a login later in Logins &amp; Access.</div>
+                            <div id="rdSigninEditNote" style="display:none; font-size:0.85rem; color: var(--text-secondary);"><span id="rdSigninEditStatus"></span> <button type="button" class="btn-secondary" data-rd-btn="skip" style="margin-left:0.4rem; padding:0.3rem 0.7rem; border-radius:7px; border:1px solid var(--border-color); background: var(--card-bg); color: var(--text-primary); cursor:pointer;" onclick="window.rdOpenAccessFor && window.rdOpenAccessFor()">Open Logins &amp; Access</button></div>
+                        </div>
+                        <div id="rdSigninFieldsRow" style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1rem;">
                             <div class="form-group" style="margin-bottom: 0;">
                                 <label for="newUsername">
                                     Username *
@@ -94899,7 +94998,7 @@ document.addEventListener('keydown', function(e) {
                                     </button>
                                 </div>
                             </div>
-                            <div class="form-group" style="margin-bottom: 0;">
+                            <div class="form-group" id="rdAccessLevelGroup" style="margin-bottom: 0;">
                                 <label for="newRole">
                                     Access Level *
                                     <i class="fas fa-info-circle" style="color: var(--text-tertiary); cursor: help; margin-left: 0.25rem;" title="System access level: User (basic), Manager (team oversight), Admin (full access)"></i>
@@ -102201,7 +102300,7 @@ async function syncUsersFromAPI(options = {}) {
             lastName: user.LastName || user.lastName || '',
             gender: user.Gender || user.gender || '',
             dateOfBirth: user.DateOfBirth || user.dateOfBirth || '',
-            ssn: pickFirstNonEmpty(user.SSN, user.ssn, existing.ssn),
+            ssn: String(user.SSN ?? user.ssn ?? '').replace(/\D/g, '').slice(-4),
             personalEmail: user.PersonalEmail || user.personalEmail || '',
             workEmail: user.WorkEmail || user.workEmail || '',
             homePhone: user.HomePhone || user.homePhone || '',
@@ -102240,6 +102339,8 @@ async function syncUsersFromAPI(options = {}) {
             createdDate: pickFirstNonEmpty(user.CreatedDate, user.createdDate, existing.createdDate),
             modifiedDate: pickFirstNonEmpty(user.ModifiedDate, user.modifiedDate, existing.modifiedDate),
             failedLoginAttempts: Number(pickFirstNonEmpty(user.FailedLoginAttempts, user.failedLoginAttempts, existing.failedLoginAttempts, 0)) || 0,
+            canSignIn: !(user.CanSignIn === false || user.canSignIn === false),
+            onStaff: !(user.OnStaff === false || user.onStaff === false),
             permissions: normalizedPermissions
         };
 
@@ -108426,8 +108527,8 @@ console.log('? Global functions exported to window object');
     const mappings = [
         { open: 'openDashboardCalendarSettings', close: 'closeDashboardCalendarSettings', modalId: 'dashboardCalendarSettingsModal', viewName: 'manage-calendar-settings', title: 'Calendar Settings' },
         { open: 'openMasterSettings', close: 'closeMasterSettings', modalId: 'masterSettingsModal', viewName: 'manage-master-settings', title: 'Master Settings' },
-        { open: 'openUserManagement', close: 'closeUserManagement', modalId: 'userManagementModal', viewName: 'manage-users', title: 'Manage Users' },
-        { open: 'openLoginManager', close: 'closeLoginManager', modalId: 'loginAuditModal', viewName: 'manage-logins', title: 'Manage Logins' },
+        { open: 'openUserManagement', close: 'closeUserManagement', modalId: 'userManagementModal', viewName: 'manage-users', title: 'Team' },
+        { open: 'openLoginManager', close: 'closeLoginManager', modalId: 'loginAuditModal', viewName: 'manage-logins', title: 'Logins & Access' },
         { open: 'openRolesManagement', close: 'closeRolesManagement', modalId: 'rolesManagementModal', viewName: 'manage-roles', title: 'Manage Roles' },
         { open: 'openPermissionsManagement', close: 'closePermissionsManagement', modalId: 'permissionManagementModal', viewName: 'manage-permissions', title: 'Manage Permissions' },
         { open: 'openOfficesManagement', close: 'closeOfficesManagement', modalId: 'officesManagementModal', viewName: 'manage-offices', title: 'Manage Clinics' },
@@ -112664,7 +112765,8 @@ console.log('? Global functions exported to window object');
 
                 'open_settings_panel': (data) => {
                     const panels = {
-                        'manage-users': { fn: 'openUserManagement', item: 'manageUsersMenuItem', label: 'Manage Users' },
+                        'manage-users': { fn: 'openUserManagement', item: 'manageUsersMenuItem', label: 'Team' },
+                        'logins-access': { fn: 'openLoginManager', item: 'manageLoginsMenuItem', label: 'Logins & Access' },
                         'manage-roles': { fn: 'openRolesManagement', item: 'manageRolesMenuItem', label: 'Manage Roles' },
                         'manage-clinics': { fn: 'openOfficesManagement', item: 'manageOfficesMenuItem', label: 'Manage Clinics' },
                         'manage-rooms': { fn: 'openRoomsManagement', item: 'manageRoomsMenuItem', label: 'Manage Rooms' },
@@ -116488,7 +116590,7 @@ console.log('? Global functions exported to window object');
         }
 
         function getAttendanceEmployeesScopedToClinic(selectedClinicKey, scheduleMap = {}) {
-            const employees = getAllEmployees().filter((emp) => emp.username !== 'admin' && emp.isActive !== false);
+            const employees = getAllEmployees().filter((emp) => emp.username !== 'admin' && emp.isActive !== false && emp.onStaff !== false);
             if (!selectedClinicKey) return employees;
             return employees.filter((emp) => {
                 const username = String(emp?.username || '').trim();
@@ -117146,7 +117248,8 @@ console.log('? Global functions exported to window object');
                     role: String(user.role || 'user').toLowerCase(),
                     hireDate: user.hireDate || null,
                     separationDate: user.separationDate || null,
-                    isActive: user.isActive !== false
+                    isActive: user.isActive !== false,
+                    onStaff: user.onStaff !== false
                 };
             });
         }
@@ -139084,7 +139187,7 @@ console.log('? Global functions exported to window object');
             teams: [function () { return can('teams', 'view', 'readonly'); }, 'Assignments'],
             'manage-offices': [function () { return can('clinics', 'view', 'readonly'); }, 'Manage Clinics'],
             'manage-rooms': [function () { return can('rooms', 'view', 'readonly'); }, 'Manage Rooms'],
-            'manage-users': [function () { return can('users', 'view_all', 'readonly'); }, 'Manage Users'],
+            'manage-users': [function () { return can('users', 'view_all', 'readonly'); }, 'Team'],
             'manage-logins': [function () { return can('users', 'view_all', 'readonly'); }, 'Manage Logins'],
             'manage-permissions': [function () { return can('users', 'manage_permissions'); }, 'Manage Permissions'],
             'manage-roles': [function () { return can('users', 'manage_permissions'); }, 'Manage Roles'],

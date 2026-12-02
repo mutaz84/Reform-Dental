@@ -126,9 +126,11 @@ module.exports = async function (context, req) {
         const hasPermissionsColumn = !!permissionStorage?.hasPermissionsColumn;
         const hasPermissionsTable = !!permissionStorage?.hasPermissionsTable;
         const permissionsSelect = hasPermissionsColumn ? ', Permissions' : '';
+        const signInColumn = await pool.request().query("SELECT COL_LENGTH('dbo.Users', 'CanSignIn') AS Has");
+        const hasCanSignIn = !!(signInColumn.recordset && signInColumn.recordset[0] && signInColumn.recordset[0].Has);
         const result = await pool.request()
             .input('username', sql.NVarChar, username)
-            .query(`SELECT Id, Username, FirstName, LastName, Role, PasswordHash${permissionsSelect} FROM Users WHERE Username = @username AND IsActive = 1`);
+            .query(`SELECT Id, Username, FirstName, LastName, Role, PasswordHash${permissionsSelect}${hasCanSignIn ? ', CanSignIn' : ''} FROM Users WHERE Username = @username AND IsActive = 1`);
 
         if (result.recordset.length === 0) {
             context.res = { status: 401, headers, body: { error: 'Invalid credentials' } };
@@ -143,6 +145,13 @@ module.exports = async function (context, req) {
             context.res = { status: 401, headers, body: { error: 'Invalid credentials' } };
             return;
         }
+
+        // On the team but without a login (Logins & Access > "Can sign in" is off).
+        if (hasCanSignIn && (user.CanSignIn === false || user.CanSignIn === 0)) {
+            context.res = { status: 403, headers, body: { error: 'Sign-in is turned off for this account. Ask your office admin.', code: 'SIGN_IN_OFF' } };
+            return;
+        }
+        delete user.CanSignIn;
 
         // Older rows store the password in plain text (or bcrypt). Replace it with a scrypt
         // hash now that we know the password is correct, so no one has to reset.
