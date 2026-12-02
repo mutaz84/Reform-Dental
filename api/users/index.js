@@ -9,7 +9,8 @@ const permissions = require('../shared/permissions');
 const PRIVATE_USER_FIELDS = [
     'SSN', 'Salary', 'HourlyRate', 'HRInfo', 'SeparationReason', 'Documents', 'FailedLoginAttempts',
     'EmergencyContactName', 'EmergencyContactRelationship', 'EmergencyContactPhone', 'EmergencyContactEmail',
-    'Address', 'City', 'State', 'ZipCode', 'HomePhone', 'PersonalEmail'
+    'Address', 'City', 'State', 'ZipCode', 'HomePhone', 'PersonalEmail',
+    'DateOfBirth', 'Gender', 'NextReviewDate', 'SeparationDate'
 ];
 
 function actorIsAdmin(actor) {
@@ -29,6 +30,8 @@ function redactUserRow(row, viewerId, canSeePrivate) {
     PRIVATE_USER_FIELDS.forEach((field) => {
         if (Object.prototype.hasOwnProperty.call(copy, field)) copy[field] = field === 'HRInfo' ? {} : null;
     });
+    // Tells the app these blanks are hidden, not empty, so it drops any copy it kept from before.
+    copy.PrivateFieldsHidden = true;
     return copy;
 }
 
