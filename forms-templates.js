@@ -169,6 +169,39 @@
             }
         },
         {
+            id: 'new-hire', name: 'New Hire Information', icon: 'fa-user-plus', audience: 'employee',
+            description: 'For onboarding: personal details, emergency contact, ID and license uploads, handbook signature. Answers can fill the new hire\'s profile.',
+            build: function (office) {
+                var pf = function (field, more) { return Object.assign({ profileField: field }, more || {}); };
+                var y = 196, p1 = header(office, 'New Hire Information', 'Welcome to the team! Please fill this in before your first day. Your information is kept private.').concat([section(y, 'About you')]);
+                y += 38; p1 = p1.concat(row(y, 50, [['shortText', 'First name', 1, pf('firstName', { required: true })], ['shortText', 'Middle name', 0.8, pf('middleName')], ['shortText', 'Last name', 1, pf('lastName', { required: true })]]));
+                y += 62; p1 = p1.concat(row(y, 58, [['date', 'Date of birth', 1, pf('dateOfBirth', { required: true })], ['dropdown', 'Gender', 0.8, pf('gender', { options: ['Female', 'Male', 'Prefer not to say'] })], ['shortText', 'SSN (last 4 digits)', 0.8, pf('ssn', { placeholder: '1234', help: 'Only the last 4 digits. The full number goes on your tax forms.' })]]));
+                y += 70; p1.push(section(y, 'How to reach you'));
+                y += 38; p1 = p1.concat(row(y, 50, [['phone', 'Cell phone', 1, pf('cellPhone', { required: true })], ['phone', 'Home phone', 1, pf('homePhone')], ['email', 'Personal email', 1.4, pf('personalEmail')]]));
+                y += 62; p1 = p1.concat(row(y, 50, [['shortText', 'Street address', 1, pf('address', { required: true })]]));
+                y += 62; p1 = p1.concat(row(y, 50, [['shortText', 'City', 1.2, pf('city', { required: true })], ['shortText', 'State', 0.6, pf('state', { required: true })], ['shortText', 'ZIP code', 0.7, pf('zipCode', { required: true })]]));
+                y += 70; p1.push(section(y, 'Emergency contact'));
+                y += 38; p1 = p1.concat(row(y, 50, [['shortText', 'Name', 1.4, pf('emergencyContactName', { required: true })], ['shortText', 'Relationship', 1, pf('emergencyContactRelationship')]]));
+                y += 62; p1 = p1.concat(row(y, 50, [['phone', 'Phone', 1, pf('emergencyContactPhone', { required: true })], ['email', 'Email', 1.4, pf('emergencyContactEmail')]]));
+
+                y = 196;
+                var p2 = header(office, 'Documents and Acknowledgments').concat([section(y, 'Documents')]);
+                y += 38; p2 = p2.concat(row(y, 64, [['file', 'Photo ID (driver\'s license or passport)', 1, { required: true }], ['file', 'Professional license (if you have one)', 1]]));
+                y += 78; p2 = p2.concat(row(y, 64, [['file', 'CPR / BLS card (if you have one)', 1], ['file', 'Signed W-4', 1]]));
+                y += 78; p2 = p2.concat(row(y, 64, [['file', 'Signed I-9 (Section 1)', 1], ['file', 'Anything else (optional)', 1]]));
+                y += 80; p2.push(el('text', L, y, W, 40, { text: 'Need the tax forms? W-4: irs.gov/w4  ·  I-9: uscis.gov/i-9. Please bring the identity documents for your I-9 on your first day.', style: { fontSize: 11.5, color: '#4b5563' } }));
+                y += 56; p2.push(section(y, 'Acknowledgments'));
+                y += 38; p2.push(el('checkbox', L, y, W, 26, { text: 'I have received the employee handbook and will read it.', required: true }));
+                y += 34; p2.push(el('checkbox', L, y, W, 26, { text: 'I understand patient information is private and I will follow the office\'s HIPAA privacy rules.', required: true }));
+                y += 44; p2.push(el('signature', L, y, 360, 70, { label: 'Your signature', required: true }));
+                p2.push(el('date', L + 380, y, 160, 70, { label: 'Date', required: true }));
+                return multiPage('New Hire Information', [p1, p2], {
+                    audience: 'employee',
+                    thankYou: 'Thank you! Your new-hire information has been sent to the office. We look forward to working with you.'
+                });
+            }
+        },
+        {
             id: 'blank', name: 'Blank form', icon: 'fa-file', description: 'Start from an empty Letter page.',
             build: function (office) {
                 return design('Untitled form', header(office, 'Form title'));
@@ -177,7 +210,7 @@
     ];
 
     root.RDFormTemplates = {
-        list: TEMPLATES.map(function (t) { return { id: t.id, name: t.name, icon: t.icon, description: t.description }; }),
+        list: TEMPLATES.map(function (t) { return { id: t.id, name: t.name, icon: t.icon, description: t.description, audience: t.audience || 'patient' }; }),
         build: function (id, office) {
             var t = TEMPLATES.filter(function (x) { return x.id === id; })[0] || TEMPLATES[TEMPLATES.length - 1];
             return F.normalizeDesign(t.build(office || {}));

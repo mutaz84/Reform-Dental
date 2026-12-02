@@ -43,17 +43,36 @@
         'Great Vibes': ["'Great Vibes', cursive", 'Great+Vibes']
     };
 
-    var FIELD_TYPES = ['shortText', 'longText', 'date', 'number', 'phone', 'email', 'checkbox', 'checkboxes', 'radio', 'dropdown', 'yesno', 'signature', 'initials'];
+    var FIELD_TYPES = ['shortText', 'longText', 'date', 'number', 'phone', 'email', 'checkbox', 'checkboxes', 'radio', 'dropdown', 'yesno', 'signature', 'initials', 'file'];
     var STATIC_TYPES = ['heading', 'text', 'line', 'box', 'image'];
     var TYPE_LABELS = {
         heading: 'Heading', text: 'Text', line: 'Line', box: 'Box', image: 'Image / logo',
         shortText: 'Short answer', longText: 'Long answer', date: 'Date', number: 'Number', phone: 'Phone', email: 'Email',
         checkbox: 'Checkbox', checkboxes: 'Multiple choice', radio: 'Single choice', dropdown: 'Dropdown', yesno: 'Yes / No',
-        signature: 'Signature', initials: 'Initials'
+        signature: 'Signature', initials: 'Initials', file: 'File upload'
     };
     var MAX_TEXT = 5000;
 
     function isField(type) { return FIELD_TYPES.indexOf(type) !== -1; }
+
+    // Onboarding: answers to these fields can fill the new hire's profile once someone approves them.
+    var PROFILE_FIELDS = [
+        ['firstName', 'First name'], ['middleName', 'Middle name'], ['lastName', 'Last name'],
+        ['dateOfBirth', 'Date of birth'], ['gender', 'Gender'], ['ssn', 'SSN (last 4 digits)'],
+        ['cellPhone', 'Cell phone'], ['homePhone', 'Home phone'], ['personalEmail', 'Personal email'],
+        ['address', 'Street address'], ['city', 'City'], ['state', 'State'], ['zipCode', 'ZIP code'],
+        ['emergencyContactName', 'Emergency contact name'], ['emergencyContactRelationship', 'Emergency contact relationship'],
+        ['emergencyContactPhone', 'Emergency contact phone'], ['emergencyContactEmail', 'Emergency contact email']
+    ];
+    var PROFILE_KEYS = {};
+    PROFILE_FIELDS.forEach(function (f) { PROFILE_KEYS[f[0]] = f[1]; });
+    var MAPPABLE_TYPES = ['shortText', 'date', 'phone', 'email', 'dropdown', 'radio', 'number'];
+    function canFillProfile(type) { return MAPPABLE_TYPES.indexOf(type) !== -1; }
+    var MAX_FILE_BYTES = 5 * 1024 * 1024;
+    function fileSizeText(n) {
+        n = Number(n) || 0;
+        return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+    }
     function uid(prefix) { return (prefix || 'el') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
     function clamp(n, lo, hi) { n = Number(n); if (!isFinite(n)) n = lo; return Math.max(lo, Math.min(hi, n)); }
     function esc(s) {
@@ -88,6 +107,7 @@
             case 'number': d.w = 200; d.label = 'Number'; break;
             case 'phone': d.w = 240; d.label = 'Phone'; break;
             case 'email': d.w = 320; d.label = 'Email'; break;
+            case 'file': d.w = 360; d.h = 64; d.label = 'Upload a file'; break;
             default: d.label = 'Short answer';
         }
         return d;
@@ -114,6 +134,7 @@
             if (v != null) out[k] = String(v).slice(0, 20000);
         });
         if (isField(type)) out.required = !!el.required;
+        if (canFillProfile(type) && el.profileField && PROFILE_KEYS[el.profileField]) out.profileField = el.profileField;
         if (type === 'checkboxes' || type === 'radio' || type === 'dropdown') {
             var opts = Array.isArray(el.options) ? el.options : base.options;
             out.options = opts.map(function (o) { return String(o == null ? '' : o).slice(0, 300); }).filter(function (o) { return o.trim(); }).slice(0, 60);
@@ -141,6 +162,7 @@
         out.name = String(d.name || out.name).slice(0, 200);
         out.intro = String(d.intro || '').slice(0, 4000);
         out.thankYou = String(d.thankYou || out.thankYou).slice(0, 1000);
+        out.audience = d.audience === 'employee' ? 'employee' : 'patient';
         var p = d.page && typeof d.page === 'object' ? d.page : {};
         out.page = {
             size: PAGE_SIZES[p.size] ? p.size : 'letter',
@@ -275,6 +297,22 @@
                 if (mode === 'fill') return lab + '<span class="rdf-sign" data-rdf-sign="' + esc(key) + '" style="border-bottom:1px solid ' + line + '"><canvas role="img"' + aria + '></canvas><button type="button" class="rdf-sign-clear">Clear</button><span class="rdf-sign-hint">' + (el.type === 'initials' ? 'Write your initials' : 'Sign here') + ' with your finger or mouse</span></span>' + helpHtml(el);
                 var img = mode === 'view' && /^data:image\/png;base64,/.test(String(v)) ? '<img alt="" src="' + esc(v) + '">' : '';
                 return lab + '<span class="rdf-sign is-static" style="border-bottom:1px solid ' + line + '">' + img + '</span>';
+            case 'file':
+                var fname = v && typeof v === 'object' && v.name ? String(v.name) : '';
+                if (mode === 'fill') {
+                    return lab + '<span class="rdf-file" data-rdf-file="' + esc(key) + '">' +
+                        '<input type="file" accept="image/*,application/pdf" tabindex="-1" aria-hidden="true">' +
+                        '<button type="button" class="rdf-file-pick"' + aria + '>' + (fname ? 'Change file' : 'Choose a file or take a photo') + '</button>' +
+                        '<span class="rdf-file-status" aria-live="polite">' + (fname ? '&#10003; ' + esc(fname) : 'Photo or PDF, up to 5 MB') + '</span>' +
+                        '<button type="button" class="rdf-file-remove"' + (fname ? '' : ' hidden') + '>Remove</button></span>' + helpHtml(el);
+                }
+                if (mode === 'view') {
+                    return lab + '<span class="rdf-value" style="' + inputCss + '">' + (fname
+                        ? '<button type="button" class="rdf-file-open" data-rdf-open="' + esc(key) + '">&#128206; ' + esc(fname) + (v.size ? ' (' + fileSizeText(v.size) + ')' : '') + '</button>'
+                        : '') + '</span>';
+                }
+                if (mode === 'blank') return lab + '<span class="rdf-value rdf-ph" style="' + inputCss + '">Please attach a copy</span>';
+                return lab + '<span class="rdf-value" style="' + inputCss + '"><span class="rdf-ph">&#128206; File upload (photo or PDF)</span></span>';
             case 'longText':
                 if (mode === 'fill') return lab + '<textarea class="rdf-input"' + aria + ' data-rdf-key="' + esc(key) + '" data-rdf-kind="text" maxlength="' + MAX_TEXT + '" placeholder="' + ph + '" style="' + inputCss + '">' + esc(v) + '</textarea>' + helpHtml(el);
                 if (mode === 'view') return lab + '<span class="rdf-value multi" style="' + inputCss + '">' + esc(v) + '</span>';
@@ -402,13 +440,22 @@
             html = '<div class="rdf-pages">' + idx.map(function (i) { return renderPaperPage(design, i, mode, values, opts); }).join('') + '</div>';
         }
         container.innerHTML = html;
-        if (mode === 'fill') wireFill(container, values, opts.onChange);
+        if (mode === 'fill') wireFill(container, values, opts.onChange, opts.onUpload);
+        if (mode === 'view' && typeof opts.onOpenFile === 'function') {
+            container.addEventListener('click', function (e) {
+                var b = e.target && e.target.closest && e.target.closest('[data-rdf-open]');
+                if (b) opts.onOpenFile(values[b.getAttribute('data-rdf-open')], b.getAttribute('data-rdf-open'));
+            });
+        }
         return container;
     }
 
     // ---------- filling ----------
-    function wireFill(container, values, onChange) {
+    function wireFill(container, values, onChange, onUpload) {
         function changed(key) { if (typeof onChange === 'function') onChange(key, values[key]); }
+        Array.prototype.forEach.call(container.querySelectorAll('[data-rdf-file]'), function (box) {
+            wireFile(box, box.getAttribute('data-rdf-file'), values, changed, onUpload);
+        });
         container.addEventListener('input', function (e) {
             var t = e.target, key = t && t.getAttribute('data-rdf-key');
             if (!key) return;
@@ -434,6 +481,51 @@
         });
     }
     function cssEscape(s) { return String(s).replace(/["\\]/g, '\\$&'); }
+
+    // A file field: pick or photograph a file; it's sent right away (onUpload) and the answer
+    // keeps only its name, size and the server's key for it.
+    function wireFile(box, key, values, changed, onUpload) {
+        var input = box.querySelector('input[type=file]');
+        var pick = box.querySelector('.rdf-file-pick');
+        var status = box.querySelector('.rdf-file-status');
+        var remove = box.querySelector('.rdf-file-remove');
+        function show(text, isError) { status.textContent = text; status.classList.toggle('is-error', !!isError); }
+        pick.addEventListener('click', function () { input.click(); });
+        remove.addEventListener('click', function () {
+            delete values[key];
+            remove.hidden = true;
+            pick.textContent = 'Choose a file or take a photo';
+            show('Photo or PDF, up to 5 MB');
+            changed(key);
+        });
+        input.addEventListener('change', function () {
+            var file = input.files && input.files[0];
+            input.value = '';
+            if (!file) return;
+            if (!/^image\//.test(file.type) && file.type !== 'application/pdf' && !/\.(pdf|jpe?g|png|heic|heif|webp)$/i.test(file.name)) { show('Please choose a photo or a PDF.', true); return; }
+            if (file.size > MAX_FILE_BYTES) { show('That file is ' + fileSizeText(file.size) + '. The limit is 5 MB.', true); return; }
+            if (typeof onUpload !== 'function') {
+                values[key] = { name: file.name, size: file.size, type: file.type, preview: true };
+                remove.hidden = false; pick.textContent = 'Change file';
+                show('\u2713 ' + file.name + ' (not sent in preview)');
+                changed(key);
+                return;
+            }
+            pick.disabled = true;
+            show('Sending ' + file.name + '\u2026');
+            Promise.resolve(onUpload(file, key)).then(function (saved) {
+                pick.disabled = false;
+                if (!saved || !saved.key) throw new Error('The file wasn\u2019t saved. Please try again.');
+                values[key] = { key: saved.key, name: saved.name || file.name, size: saved.size || file.size, type: saved.type || file.type };
+                remove.hidden = false; pick.textContent = 'Change file';
+                show('\u2713 ' + values[key].name);
+                changed(key);
+            }).catch(function (err) {
+                pick.disabled = false;
+                show((err && err.message) || 'The file wasn\u2019t sent. Please try again.', true);
+            });
+        });
+    }
 
     function signaturePad(box, initial, onChange) {
         var canvas = box.querySelector('canvas');
@@ -498,6 +590,7 @@
     function isEmpty(el, v) {
         if (el.type === 'checkbox') return v !== true;
         if (el.type === 'checkboxes') return !Array.isArray(v) || !v.length;
+        if (el.type === 'file') return !(v && typeof v === 'object' && (v.key || v.preview));
         return v == null || String(v).trim() === '';
     }
     // Returns [{ key, id, message }] for problems; empty when everything is fine.
@@ -507,7 +600,7 @@
             var key = keyOf(el), v = values[key];
             var name = el.label || el.text || TYPE_LABELS[el.type];
             if (el.required && isEmpty(el, v)) {
-                problems.push({ key: key, id: el.id, message: el.type === 'signature' ? 'Please sign: ' + name : el.type === 'checkbox' ? 'Please check: ' + name : 'Please answer: ' + name });
+                problems.push({ key: key, id: el.id, message: el.type === 'signature' ? 'Please sign: ' + name : el.type === 'checkbox' ? 'Please check: ' + name : el.type === 'file' ? 'Please add a file: ' + name : 'Please answer: ' + name });
                 return;
             }
             if (isEmpty(el, v)) return;
@@ -530,6 +623,7 @@
             else if (el.type === 'radio' || el.type === 'dropdown') { if (el.options.indexOf(v) !== -1) out[key] = v; }
             else if (el.type === 'yesno') { if (v === 'Yes' || v === 'No') out[key] = v; }
             else if (el.type === 'signature' || el.type === 'initials') { if (/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(String(v))) out[key] = v; }
+            else if (el.type === 'file') { if (v && typeof v === 'object' && v.key) out[key] = { key: String(v.key), name: String(v.name || '').slice(0, 200), size: Number(v.size) || 0, type: String(v.type || '').slice(0, 100) }; }
             else out[key] = String(v).slice(0, MAX_TEXT);
         });
         return out;
@@ -542,6 +636,7 @@
             if (el.type === 'checkbox') text = v === true ? 'Yes' : 'No';
             else if (el.type === 'checkboxes') text = Array.isArray(v) ? v.join(', ') : '';
             else if (el.type === 'signature' || el.type === 'initials') text = v ? '(signed)' : '';
+            else if (el.type === 'file') text = v && v.name ? v.name + (v.size ? ' (' + fileSizeText(v.size) + ')' : '') : '';
             else if (el.type === 'date') text = formatDate(v);
             else text = v == null ? '' : String(v);
             return { id: el.id, key: keyOf(el), label: el.label || el.text || TYPE_LABELS[el.type], type: el.type, text: text, value: v };
@@ -582,6 +677,22 @@
         '.rdf-yesno{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:100%}',
         '.rdf-yesno-a{display:inline-flex;gap:16px;flex:0 0 auto}',
         '.rdf-sign{position:relative;display:block;flex:1 1 auto;min-height:20px;touch-action:none}',
+        '.rdf-file{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 0}',
+        '.rdf-file input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}',
+        '.rdf-file-pick,.rdf-file-remove,.rdf-file-open{font:inherit;font-size:.9em;border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:8px;padding:6px 12px;cursor:pointer}',
+        '.rdf-file-pick{border-color:#0F5E75;color:#0F5E75;font-weight:600}',
+        '.rdf-file-pick:disabled{opacity:.6;cursor:wait}',
+        '.rdf-file-status{font-size:.85em;color:#475569}.rdf-file-status.is-error{color:#b91c1c}',
+        '.rdf-file-open{border:0;padding:0;background:none;color:#0F5E75;text-decoration:underline}',
+        '.rdf-viewer{position:fixed;inset:0;z-index:100060;background:rgba(15,23,42,.72);display:flex;flex-direction:column;padding:16px;gap:10px;font-family:Inter,Arial,sans-serif}',
+        '.rdf-viewer-bar{display:flex;align-items:center;gap:8px;color:#fff}',
+        '.rdf-viewer-name{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.rdf-viewer-btn{font:600 13px Inter,Arial,sans-serif;border:1px solid rgba(255,255,255,.5);background:rgba(255,255,255,.12);color:#fff;border-radius:8px;padding:7px 14px;cursor:pointer;text-decoration:none}',
+        '.rdf-viewer-btn[hidden]{display:none}',
+        '.rdf-viewer-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#fff;border-radius:10px;overflow:auto}',
+        '.rdf-viewer-body img{max-width:100%;max-height:100%;object-fit:contain}',
+        '.rdf-viewer-body iframe{width:100%;height:100%;border:0}',
+        '.rdf-viewer-msg{color:#475569;padding:24px;text-align:center}',
         '.rdf-sign canvas{position:absolute;inset:0;cursor:crosshair}',
         '.rdf-sign img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;object-position:left bottom}',
         '.rdf-sign-clear{position:absolute;right:2px;top:2px;font:600 12px Inter,Arial,sans-serif;border:1px solid #d1d5db;background:#fff;border-radius:6px;padding:3px 8px;cursor:pointer;display:none}',
@@ -608,6 +719,65 @@
         '.rdf-el.rdf-invalid{outline:2px solid #d92d20;outline-offset:2px}',
         '@media print{.rdf-pages{gap:0;display:block}.rdf-page{box-shadow:none;break-after:page;page-break-after:always;margin:0}.rdf-page:last-child{break-after:auto;page-break-after:auto}.rdf-sign-clear,.rdf-sign-hint{display:none!important}}'
     ].join('\n');
+    // Shows a file someone sent (photo or PDF) over the page. It is fetched from the office's
+    // API with the signed-in user's headers, so it opens from a private blob address.
+    function openFile(value) {
+        if (!value || !value.key || typeof document === 'undefined') return Promise.resolve(false);
+        ensureStyles();
+        var box = document.createElement('div');
+        box.className = 'rdf-viewer';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-modal', 'true');
+        box.setAttribute('aria-label', value.name || 'File');
+        box.innerHTML = '<div class="rdf-viewer-bar"><span class="rdf-viewer-name">' + esc(value.name || 'File') + (value.size ? ' (' + fileSizeText(value.size) + ')' : '') + '</span>' +
+            '<a class="rdf-viewer-btn" data-download hidden>Download</a><button type="button" class="rdf-viewer-btn" data-close>Close</button></div>' +
+            '<div class="rdf-viewer-body"><div class="rdf-viewer-msg">Opening…</div></div>';
+        document.body.appendChild(box);
+        var url = '';
+        var body = box.querySelector('.rdf-viewer-body');
+        function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+        function close() {
+            document.removeEventListener('keydown', onKey, true);
+            if (box.parentNode) box.parentNode.removeChild(box);
+            if (url) setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        }
+        document.addEventListener('keydown', onKey, true);
+        box.querySelector('[data-close]').onclick = close;
+        box.addEventListener('click', function (e) { if (e.target === box) close(); });
+        box.querySelector('[data-close]').focus();
+        return fetch('/api/form-files/' + encodeURIComponent(value.key), { cache: 'no-store' }).then(function (res) {
+            if (!res.ok) {
+                return res.json().catch(function () { return null; }).then(function (d) {
+                    throw new Error((d && d.error) || (res.status === 404 ? 'That file isn’t there anymore.' : 'The server answered ' + res.status + '.'));
+                });
+            }
+            return res.blob();
+        }).then(function (blob) {
+            if (!box.parentNode) return false;
+            url = URL.createObjectURL(blob);
+            var a = box.querySelector('[data-download]');
+            a.href = url;
+            a.download = value.name || 'file';
+            a.hidden = false;
+            var type = String(blob.type || value.type || '');
+            if (/^image\/(jpeg|png|webp)$/.test(type)) {
+                body.innerHTML = '<img alt="">';
+                body.querySelector('img').src = url;
+            } else if (type === 'application/pdf') {
+                body.innerHTML = '<iframe></iframe>';
+                var fr = body.querySelector('iframe');
+                fr.title = value.name || 'PDF';
+                fr.src = url;
+            } else {
+                body.innerHTML = '<div class="rdf-viewer-msg">This file can’t be shown here. Use <b>Download</b> to open it.</div>';
+            }
+            return true;
+        }).catch(function (err) {
+            body.innerHTML = '<div class="rdf-viewer-msg">Couldn’t open the file: ' + esc(err.message) + '</div>';
+            return false;
+        });
+    }
+
     function ensureStyles(doc) {
         doc = doc || document;
         if (doc.getElementById('rdf-styles')) return;
@@ -632,6 +802,7 @@
 
     root.RDForms = {
         PAGE_SIZES: PAGE_SIZES, FONTS: FONTS, FIELD_TYPES: FIELD_TYPES, STATIC_TYPES: STATIC_TYPES, TYPE_LABELS: TYPE_LABELS,
+        PROFILE_FIELDS: PROFILE_FIELDS, canFillProfile: canFillProfile, fileSizeText: fileSizeText, MAX_FILE_BYTES: MAX_FILE_BYTES, openFile: openFile,
         isField: isField, uid: uid, esc: esc, clamp: clamp, safeColor: safeColor, fontStack: fontStack, keyOf: keyOf,
         defaultsFor: defaultsFor, normalizeElement: normalizeElement, normalizeDesign: normalizeDesign, blankDesign: blankDesign,
         allElements: allElements, fields: fields, fontsHref: fontsHref, ensureFonts: ensureFonts, ensureStyles: ensureStyles,

@@ -17,7 +17,7 @@
         ['Text', [['heading', 'fa-heading'], ['text', 'fa-align-left']]],
         ['Answers', [['shortText', 'fa-i-cursor'], ['longText', 'fa-paragraph'], ['date', 'fa-calendar-day'], ['number', 'fa-hashtag'], ['phone', 'fa-phone'], ['email', 'fa-at']]],
         ['Choices', [['checkbox', 'fa-square-check'], ['checkboxes', 'fa-list-check'], ['radio', 'fa-circle-dot'], ['dropdown', 'fa-caret-square-down'], ['yesno', 'fa-toggle-on']]],
-        ['Sign', [['signature', 'fa-signature'], ['initials', 'fa-pen-nib']]],
+        ['Sign & attach', [['signature', 'fa-signature'], ['initials', 'fa-pen-nib'], ['file', 'fa-paperclip']]],
         ['Layout', [['line', 'fa-minus'], ['box', 'fa-square'], ['image', 'fa-image']]]
     ];
 
@@ -187,7 +187,7 @@
     }
     function renderPicker() {
         var pick = $('#rfbFormPick');
-        pick.innerHTML = S.forms.map(function (f) { return '<option value="' + esc(f.key) + '">' + esc(f.design.name || f.name || 'Untitled form') + '</option>'; }).join('');
+        pick.innerHTML = S.forms.map(function (f) { return '<option value="' + esc(f.key) + '">' + esc(f.design.name || f.name || 'Untitled form') + (f.design.audience === 'employee' ? ' (new hires)' : '') + '</option>'; }).join('');
         pick.value = S.formKey;
         pick.disabled = !S.forms.length;
     }
@@ -790,8 +790,13 @@
         var pages = d.pages.map(function (pg, i) {
             return '<div class="rfb-page-item' + (i === S.page ? ' on' : '') + '" data-act="go-page" data-page="' + i + '"><span>Page ' + (i + 1) + '</span><small class="rfb-sub">' + pg.elements.length + ' item' + (pg.elements.length === 1 ? '' : 's') + '</small></div>';
         }).join('');
+        var forStaff = d.audience === 'employee';
         return '<div class="rfb-props-head"><strong>Form & page</strong></div>' +
-            '<div class="rfb-sec"><h5>For patients</h5>' +
+            '<div class="rfb-sec always"><h5>Who fills this in</h5>' +
+                f('Filled in by', sel('design.audience', forStaff ? 'employee' : 'patient', [['patient', 'Patients'], ['employee', 'New employees (onboarding)']])) +
+                (forStaff ? '<p class="rfb-note">Send it from Team › Start onboarding. Click a field and choose “Fills profile field” so its answer can fill the new hire\'s profile when you approve it.</p>' : '') +
+            '</div>' +
+            '<div class="rfb-sec"><h5>Online form</h5>' +
                 f('Note at the top of the online form', '<textarea class="rfb-textarea" data-prop="design.intro" rows="3" placeholder="e.g. Please fill this in before your visit.">' + esc(d.intro) + '</textarea>') +
                 f('Message after sending', '<textarea class="rfb-textarea" data-prop="design.thankYou" rows="2">' + esc(d.thankYou) + '</textarea>') +
             '</div>' +
@@ -856,8 +861,12 @@
             if (type !== 'dropdown') c += '<div class="rfb-row">' + f('Columns on paper', sel('columns', el.columns || 1, [1, 2, 3, 4, 5, 6])) + '<div></div></div>';
         }
         if (F.isField(type)) {
-            c += f('Help for the patient (online)', inp('help', el.help));
-            c += '<label class="rfb-check"><input type="checkbox" data-prop="required"' + (el.required ? ' checked' : '') + '> Patient must answer this</label>';
+            c += f('Help shown online', inp('help', el.help));
+            c += '<label class="rfb-check"><input type="checkbox" data-prop="required"' + (el.required ? ' checked' : '') + '> Must be answered</label>';
+        }
+        if (type === 'file') c += '<p class="rfb-note">They can choose a photo or PDF (up to 5 MB) or take a picture with their phone. The file is kept with their answers.</p>';
+        if (d.audience === 'employee' && F.canFillProfile(type)) {
+            c += f('Fills profile field', sel('profileField', el.profileField || '', [['', '— Not linked —']].concat(F.PROFILE_FIELDS)));
         }
         if (type === 'image') {
             c += '<div class="rfb-f"><div class="rfb-toggles">' + btn('pick-image', 'fa-upload', 'Choose an image', el.src ? 'Replace image' : 'Choose image') + (el.src ? btn('clear-image', 'fa-xmark', 'Remove image', '') : '') + '</div></div>';
@@ -970,7 +979,8 @@
             if (t.tagName === 'SELECT' || t.type === 'checkbox') {
                 applyProp(prop, t.tagName === 'SELECT' ? (t.type === 'select-one' && /^(columns)$/.test(prop) ? Number(t.value) : t.value) : t.checked, false);
                 S.propSession = '';
-                if (prop === 'page.size' || prop === 'repeat' || prop === 'page-move') renderProps();
+                if (prop === 'page.size' || prop === 'repeat' || prop === 'page-move' || prop === 'design.audience') renderProps();
+                if (prop === 'design.audience') renderPicker();
                 if (prop === 'page.size') fitZoom();
             }
         });
@@ -1140,7 +1150,7 @@
 
     function newFormDialog() {
         var office = typeof S.opts.office === 'function' ? S.opts.office() : {};
-        var cards = T.list.map(function (t) { return '<button type="button" class="rfb-card" data-tpl="' + t.id + '" data-rd-btn="skip"><i class="fas ' + t.icon + '"></i><strong>' + esc(t.name) + '</strong><span>' + esc(t.description) + '</span></button>'; }).join('');
+        var cards = T.list.map(function (t) { return '<button type="button" class="rfb-card" data-tpl="' + t.id + '" data-rd-btn="skip"><i class="fas ' + t.icon + '"></i><strong>' + esc(t.name) + (t.audience === 'employee' ? ' <span class="rfb-tag">Onboarding</span>' : '') + '</strong><span>' + esc(t.description) + '</span></button>'; }).join('');
         var m = modal('New form', '<p class="rfb-note" style="margin:0 0 12px">Start from a dental template and change anything you like. The wording is a starting point — have consent and privacy wording checked for your office.</p><div class="rfb-gallery">' + cards + '</div>', '', 'wide');
         m.el.addEventListener('click', function (e) {
             var c = e.target.closest('[data-tpl]');
@@ -1220,9 +1230,11 @@
     function linkFor(token) { return root.location.origin + '/form.html#' + token; }
     function sendDialog(prefill) {
         if (!S.can.send) return;
-        if (!S.forms.length) return notify('Create a form first.', 'info');
+        var patientForms = S.forms.filter(function (f) { return f.design.audience !== 'employee'; });
+        if (!patientForms.length) return notify(S.forms.length ? 'Your forms are all for new employees. Send those from Team › Start onboarding.' : 'Create a form first.', 'info');
+        if (!prefill && S.design && S.design.audience === 'employee') notify('This form is for new employees: send it from Team › Start onboarding. Choose a patient form here.', 'info');
         flushSave();
-        var opts = S.forms.map(function (f) { return '<option value="' + esc(f.key) + '"' + (f.key === (prefill && prefill.formKey || S.formKey) ? ' selected' : '') + '>' + esc(f.design.name || 'Untitled form') + '</option>'; }).join('');
+        var opts = patientForms.map(function (f) { return '<option value="' + esc(f.key) + '"' + (f.key === (prefill && prefill.formKey || S.formKey) ? ' selected' : '') + '>' + esc(f.design.name || 'Untitled form') + '</option>'; }).join('');
         var body = '<div class="rfb-f"><label>Form</label><select class="rfb-select" id="rfbSendForm">' + opts + '</select></div>' +
             '<div class="rfb-f"><label>Patient name</label><input class="rfb-input" id="rfbSendName" maxlength="200" placeholder="First and last name" value="' + esc(prefill && prefill.patientName || '') + '"></div>' +
             '<div class="rfb-row"><div class="rfb-f"><label>Link works for</label><select class="rfb-select" id="rfbSendDays"><option value="3">3 days</option><option value="7" selected>7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></div><div></div></div>' +
@@ -1375,13 +1387,23 @@
         api('GET', 'patient-form-requests/' + encodeURIComponent(r.key)).then(function (full) {
             var design = F.normalizeDesign(full.design), values = full.answers || {};
             var reviewed = !!full.reviewedAt;
-            var rows = F.answerRows(design, values).map(function (a) { return '<div><b>' + esc(a.label) + '</b><span>' + (a.text ? esc(a.text) : '<span class="rfb-sub">—</span>') + '</span></div>'; }).join('');
+            var rows = F.answerRows(design, values).map(function (a) {
+                var v = a.key ? values[a.key] : null;
+                var text = v && typeof v === 'object' && v.key
+                    ? '<button type="button" class="rdf-file-open" data-open-file="' + esc(a.key) + '">&#128206; ' + esc(a.text) + '</button>'
+                    : (a.text ? esc(a.text) : '<span class="rfb-sub">—</span>');
+                return '<div><b>' + esc(a.label) + '</b><span>' + text + '</span></div>';
+            }).join('');
             m.q('.rfb-modal-body').innerHTML = '<div class="rfb-preview-tools"><span class="rfb-chip ' + statusOf(full) + '">' + STATUS_LABEL[statusOf(full)] + '</span><span class="rfb-note">Sent back ' + esc(fmtDate(full.submittedAt)) +
                 (full.reviewedAt ? ' · reviewed ' + esc(fmtDate(full.reviewedAt)) + (full.reviewedByName ? ' by ' + esc(full.reviewedByName) : '') : '') + '</span><span class="rfb-spacer"></span>' +
                 mbtn('print', '<i class="fas fa-print"></i> Print') + mbtn('review', reviewed ? 'Mark as not reviewed' : '<i class="fas fa-check"></i> Mark reviewed', reviewed ? '' : 'primary') + '</div>' +
                 '<div class="rfb-answers"><div class="rfb-preview" id="rfbAnsPaper"></div><div class="rfb-answer-list">' + rows + '</div></div>';
             var paper = m.q('#rfbAnsPaper');
-            F.render(paper, design, { mode: 'view', layout: 'paper', values: values });
+            F.render(paper, design, { mode: 'view', layout: 'paper', values: values, onOpenFile: function (v) { F.openFile(v); } });
+            m.q('.rfb-answer-list').addEventListener('click', function (e) {
+                var b = e.target && e.target.closest && e.target.closest('[data-open-file]');
+                if (b) F.openFile(values[b.getAttribute('data-open-file')]);
+            });
             var fit = function () { var w = paper.clientWidth - 36; var z = Math.min(1, w / F.pageSize(design).w); var pages = paper.querySelector('.rdf-pages'); if (pages) pages.style.zoom = z; };
             fit();
             m.q('[data-m="print"]').onclick = function () { printDesign(design, values, r.patientName + ' — ' + r.formName); };
