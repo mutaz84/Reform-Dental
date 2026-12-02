@@ -9,6 +9,18 @@
             var TOKEN_KEY = 'rdAuthToken';
             var SESSION_KEYS = ['loggedInUser', 'userName', 'userRole', 'currentUser'];
             var PASSWORD_FIELDS = ['password', 'Password', 'passwordHash', 'PasswordHash', 'newPassword'];
+            var PRIVATE_USER_KEYS = [
+                'ssn', 'SSN', 'salary', 'Salary', 'hourlyRate', 'HourlyRate', 'dateOfBirth', 'DateOfBirth', 'dob', 'DOB',
+                'gender', 'Gender', 'address', 'Address', 'city', 'City', 'state', 'State', 'zipCode', 'ZipCode',
+                'homePhone', 'HomePhone', 'personalEmail', 'PersonalEmail',
+                'emergencyContactName', 'EmergencyContactName', 'emergencyContactRelationship', 'EmergencyContactRelationship',
+                'emergencyContactPhone', 'EmergencyContactPhone', 'emergencyContactEmail', 'EmergencyContactEmail',
+                'nextReviewDate', 'NextReviewDate', 'separationDate', 'SeparationDate', 'separationReason', 'SeparationReason',
+                'failedLoginAttempts', 'FailedLoginAttempts', 'HRInfo', 'Documents', 'benefits', 'Benefits'
+            ];
+            // The browser's copy of the staff list. Cleared at sign-out so the next person on a shared
+            // computer starts from what the server gives them.
+            var STAFF_COPY_KEYS = ['appUsers', 'appUsersRawFromAPI'];
             function getToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } }
             function clearToken() { try { localStorage.removeItem(TOKEN_KEY); } catch (_) {} }
             window.rdAuth = {
@@ -20,6 +32,23 @@
                     var changed = false;
                     PASSWORD_FIELDS.forEach(function (k) { if (Object.prototype.hasOwnProperty.call(obj, k)) { delete obj[k]; changed = true; } });
                     return changed;
+                },
+                // A coworker's private profile parts (pay, SSN, date of birth, home address, emergency
+                // contacts, HR file) that the server no longer sends this person. Removes any copy kept
+                // from an earlier sign-in so it doesn't stay in this browser.
+                scrubPrivate: function (obj) {
+                    if (!obj || typeof obj !== 'object') return false;
+                    var changed = false;
+                    PRIVATE_USER_KEYS.forEach(function (k) { if (Object.prototype.hasOwnProperty.call(obj, k)) { delete obj[k]; changed = true; } });
+                    if (obj.hrInfo && (typeof obj.hrInfo !== 'object' || Object.keys(obj.hrInfo).length)) changed = true;
+                    if (Array.isArray(obj.documents) ? obj.documents.length : obj.documents != null) changed = true;
+                    obj.hrInfo = {};
+                    obj.documents = [];
+                    obj.privateFieldsHidden = true;
+                    return changed;
+                },
+                clearStaffCopy: function () {
+                    try { STAFF_COPY_KEYS.forEach(function (k) { localStorage.removeItem(k); }); } catch (_) {}
                 }
             };
             try {
@@ -27,8 +56,13 @@
                     var raw = localStorage.getItem(key);
                     if (!raw) return;
                     var data = JSON.parse(raw), changed = false;
-                    if (Array.isArray(data)) data.forEach(function (u) { changed = window.rdAuth.stripPasswords(u) || changed; });
-                    else if (data && typeof data === 'object') Object.keys(data).forEach(function (k) { changed = window.rdAuth.stripPasswords(data[k]) || changed; });
+                    var clean = function (u) {
+                        var c = window.rdAuth.stripPasswords(u);
+                        if (u && (u.privateFieldsHidden === true || u.PrivateFieldsHidden === true)) c = window.rdAuth.scrubPrivate(u) || c;
+                        return c;
+                    };
+                    if (Array.isArray(data)) data.forEach(function (u) { changed = clean(u) || changed; });
+                    else if (data && typeof data === 'object') Object.keys(data).forEach(function (k) { changed = clean(data[k]) || changed; });
                     if (changed) localStorage.setItem(key, JSON.stringify(data));
                 });
                 var cu = localStorage.getItem('currentUser');
@@ -60,6 +94,7 @@
                 if (!wasSignedIn) return;
                 signingOut = true;
                 try { SESSION_KEYS.forEach(function (k) { localStorage.removeItem(k); }); } catch (_) {}
+                window.rdAuth.clearStaffCopy();
                 try { if (typeof window.rdRenderOfficeAccess === 'function') window.rdRenderOfficeAccess(); } catch (_) {}
                 setTimeout(function () {
                     try { if (typeof window.showNotification === 'function') window.showNotification('Your session has ended. Please sign in again.', 'warning'); } catch (_) {}
@@ -849,7 +884,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261201-forms-v232';
+                const buildVersion = '20261202-private-fields-v233';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -13418,6 +13453,7 @@
                 localStorage.removeItem('userName');
                 localStorage.removeItem('userRole');
                 localStorage.removeItem('currentUser');
+                if (window.rdAuth && typeof window.rdAuth.clearStaffCopy === 'function') window.rdAuth.clearStaffCopy();
                 
                 // Clear chat caches safely (these variables may be declared later)
                 try {
@@ -102216,6 +102252,12 @@ async function syncUsersFromAPI(options = {}) {
         }
 
         localUsers[username].photo = localUsers[username].photoData || localUsers[username].photo || null;
+        if (user.PrivateFieldsHidden === true && window.rdAuth && typeof window.rdAuth.scrubPrivate === 'function') {
+            window.rdAuth.scrubPrivate(localUsers[username]);
+        } else {
+            delete localUsers[username].privateFieldsHidden;
+            delete localUsers[username].PrivateFieldsHidden;
+        }
     }
     
     // REPLACE localStorage with API users only (database is source of truth)
