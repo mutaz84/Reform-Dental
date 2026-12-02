@@ -884,7 +884,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261202-onboarding-v235';
+                const buildVersion = '20261202-sticky-notes-v236';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -912,6 +912,7 @@
                 'duties',
                 'requests',
                 'patient-forms',
+                'sticky-notes',
                 'calendar',
                 'equipment',
                 'supplies',
@@ -949,7 +950,6 @@
                 'Dashboards',
                 'Task Hub',
                 'Projects',
-                'Sticky Notes',
                 'Requirements',
                 'My Compliances',
                 'Manage Compliances',
@@ -1641,6 +1641,7 @@
     <script src="forms-builder.js?v=20261202-onboarding-v235" defer></script>
     <script src="access-manager.js?v=20261202-team-access-v234" defer></script>
     <script src="onboarding.js?v=20261202-onboarding-v235" defer></script>
+    <script src="notes.js?v=20261202-sticky-notes-v236" defer></script>
     <script>
     /* Patient Forms page: connects the app (permissions, office details, old Stationary designs) to the builder. */
     (function () {
@@ -1812,15 +1813,6 @@
             textArea.value = '';
         }
 
-        // Attach event listener for Sticky Notes nav item
-        document.addEventListener('DOMContentLoaded', () => {
-            const stickyNotesNavItem = document.querySelector('a.nav-item[onclick*="sticky-notes"]');
-            if (stickyNotesNavItem) {
-                stickyNotesNavItem.addEventListener('click', () => {
-                    try { toggleStickyNotesPanel(); } catch (_) {}
-                });
-            }
-        });
     </script>
 </head>
 <body>
@@ -8055,91 +8047,9 @@
             </div>
         </div>
 
-        <!-- Sticky Notes Board View -->
+        <!-- Sticky Notes (notes.js): my notes and the office board -->
         <div class="content-view" id="view-sticky-notes">
-            <div style="padding: 1.5rem; height: 100%; display: flex; flex-direction: row; gap: 1.5rem;">
-                <!-- Main Board Area -->
-                <div style="flex: 1; display: flex; flex-direction: column; gap: 1rem;">
-                    <div id="stickyBoard" style="background: white; border-radius: 12px; border: 1px solid #e8e8e8; position: relative; padding: 2rem; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06); overflow: auto; flex: 1;">
-                        <!-- Sticky notes will be added here -->
-                    </div>
-                    <div class="sticky-notes-stats">
-                        <div class="stat-item-professional">
-                            <i class="fas fa-layer-group"></i>
-                            <span>Total Notes: <strong id="stickytotalNotes">0</strong></span>
-                        </div>
-                        <div class="stat-item-professional">
-                            <i class="fas fa-save"></i>
-                            <span>Auto-saved • <span id="stickySyncStatus">Sync: •</span> • <span id="stickyBuildVersion">v?</span></span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Right Sidebar -->
-                <div class="sticky-notes-sidebar">
-                    <div class="sticky-notes-title-vertical">
-                        <i class="fas fa-sticky-note"></i>
-                        <h2>Notes</h2>
-                    </div>
-
-                    <!-- Search Box -->
-                    <div class="sticky-search-box" style="margin-bottom: 1rem;">
-                        <div style="position: relative;">
-                            <input type="text" id="stickySearchInput" placeholder="Search notes..." 
-                                style="width: 100%; padding: 0.6rem 0.6rem 0.6rem 2.2rem; border: 1px solid var(--border-color); border-radius: 8px; font-size: 0.85rem; background: var(--card-bg); color: var(--text-primary);"
-                                oninput="searchStickyNotes(this.value)">
-                            <i class="fas fa-search" style="position: absolute; left: 0.75rem; top: 50%; transform: translateY(-50%); color: var(--text-secondary); font-size: 0.8rem;"></i>
-                            <button onclick="clearStickySearch()" id="stickySearchClear" style="position: absolute; right: 0.5rem; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-secondary); cursor: pointer; display: none; padding: 0.25rem;">
-                                <i class="fas fa-times"></i>
-                            </button>
-                        </div>
-                        <div id="stickySearchResults" style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.5rem; display: none;">
-                            <span id="stickySearchCount">0</span> notes found
-                        </div>
-                    </div>
-
-                    <div class="color-picker-vertical">
-                        <label>Drag Color:</label>
-                        <div class="color-options-vertical">
-                            <div class="sticky-color-option active" data-color="yellow" style="background: #FFF59D;"></div>
-                            <div class="sticky-color-option" data-color="pink" style="background: #F48FB1;"></div>
-                            <div class="sticky-color-option" data-color="blue" style="background: #81D4FA;"></div>
-                            <div class="sticky-color-option" data-color="green" style="background: #A5D6A7;"></div>
-                            <div class="sticky-color-option" data-color="purple" style="background: #CE93D8;"></div>
-                            <div class="sticky-color-option" data-color="orange" style="background: #FFB74D;"></div>
-                        </div>
-                    </div>
-
-                    <button id="stickyClearBtn" class="sticky-note-btn-professional btn-clear-professional">
-                        <i class="fas fa-trash"></i>
-                        Clear
-                    </button>
-
-                    <button id="stickyRefreshBtn" class="sticky-note-btn-professional" style="background: linear-gradient(135deg, #2563eb, #1d4ed8); color: white;">
-                        <i class="fas fa-rotate-right"></i>
-                        Refresh
-                    </button>
-
-                    <button id="stickyPrintBtn" class="sticky-note-btn-professional btn-print-professional">
-                        <i class="fas fa-print"></i>
-                        Print
-                    </button>
-
-                    <button id="stickySaveBtn" class="sticky-note-btn-professional btn-pdf-professional">
-                        <i class="fas fa-file-pdf"></i>
-                        PDF
-                    </button>
-
-                    <!-- Recycle Bin -->
-                    <div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-color);">
-                        <button onclick="openStickyRecycleBin()" class="sticky-note-btn-professional" style="background: linear-gradient(135deg, #6b7280, #4b5563); color: white; position: relative;">
-                            <i class="fas fa-recycle"></i>
-                            Recycle Bin
-                            <span id="stickyRecycleBinCount" style="position: absolute; top: -5px; right: -5px; background: #ef4444; color: white; font-size: 0.65rem; padding: 0.15rem 0.4rem; border-radius: 10px; display: none;">0</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
+            <div id="rdNotesPage"></div>
         </div>
 
     <!-- Event Detail Modal -->
@@ -13670,6 +13580,15 @@
                     delete: { label: 'Delete Patient Answers', description: 'Delete forms sent to patients and their answers' }
                 }
             },
+            notes: {
+                label: 'Sticky Notes',
+                icon: 'fa-sticky-note',
+                color: '#C99700',
+                permissions: {
+                    office: { label: 'Office Board', description: 'See the office sticky-note board (read only), or also add notes to it and change your own (full)' },
+                    manage_office: { label: 'Manage the Office Board', description: "Change or delete anyone's notes on the office board" }
+                }
+            },
             reports: {
                 label: 'Reports',
                 icon: 'fa-chart-bar',
@@ -13710,7 +13629,8 @@
                 reports: { view: 'full', export: 'full' },
                 supplies: { create: 'full' },
                 calendar: { manage_layouts: 'hidden', move_events: 'full' },
-                patient_forms: { edit: 'full', send: 'full' }
+                patient_forms: { edit: 'full', send: 'full' },
+                notes: { office: 'full', manage_office: 'full' }
             },
             user: {
                 instruments: { view: 'readonly' },
@@ -13719,7 +13639,8 @@
                 teams: { view: 'readonly' },
                 vendors: { view: 'readonly' },
                 tasks: { create: 'full', edit: 'full', delete: 'full', assign: 'full' },
-                patient_forms: { view: 'readonly', send: 'full', view_answers: 'full' }
+                patient_forms: { view: 'readonly', send: 'full', view_answers: 'full' },
+                notes: { office: 'full' }
             }
         };
 
@@ -61922,6 +61843,7 @@
                 <section class="rd-ops-card" id="opsOverdueSection"><div class="rd-ops-section-head"><i class="fas fa-triangle-exclamation" style="color:#A3261A;"></i><h3>Overdue</h3><span class="rd-ops-count-pill">${model.overdue.length}</span>${dashboardSectionToggleHtml('overdue')}</div><div class="rd-ops-list" data-section-body="overdue"${isDashboardSectionCollapsed('overdue') ? ' hidden' : ''}>${overdueRows}</div></section>
                 <section class="rd-ops-card" id="opsUnscheduledSection"><div class="rd-ops-section-head"><i class="fas fa-list-check" style="color:#4A4E55;"></i><h3>Unscheduled today</h3><span class="rd-ops-count-pill">${model.unscheduled.length}</span>${dashboardSectionToggleHtml('unscheduled')}</div><div class="rd-ops-list" data-section-body="unscheduled"${isDashboardSectionCollapsed('unscheduled') ? ' hidden' : ''}>${unscheduledRows}</div></section>
                 <div id="dashboardAttendancePanel"></div>
+                <div id="dashboardNotesPanel"></div>
             </div>`;
         }
 
@@ -101415,10 +101337,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Load saved office info on page load
     loadCurrentOfficeInfo();
 
-    // Initialize sticky notes board
-    if (typeof window.initStickyNotesBoard === 'function') {
-        window.initStickyNotesBoard();
-    }
+    // Sticky notes now load from notes.js.
     
     // Update inventory badge counts
     if (typeof updateInventoryBadges === 'function') {
@@ -107845,6 +107764,7 @@ console.log('? Global functions exported to window object');
         return `
             <div id="rdViewTabsTools" class="rd-view-tabs-tools" aria-label="Quick tools">
                 <nav class="rd-view-quick" aria-label="Quick tools">
+                    <button type="button" class="rd-view-quick-btn" id="rdNotesQuickBtn" title="Notes" aria-label="Notes" onclick="if (window.rdNotes) window.rdNotes.togglePanel(); return false;"><i class="fas fa-sticky-note" aria-hidden="true"></i><span class="rd-view-quick-label">Notes</span></button>
                     <button type="button" class="rd-view-quick-btn" title="Office Info" onclick="showOfficeInfo(); return false;"><i class="fas fa-map-marked-alt" aria-hidden="true"></i><span class="rd-view-quick-label">Office Info</span></button>
                 </nav>
             </div>`;
