@@ -35,6 +35,62 @@ function redactUserRow(row, viewerId, canSeePrivate) {
     return copy;
 }
 
+// The person being changed must be someone the caller can see: themself or someone in their
+// office (the platform admin sees everyone). Same rule as the staff list.
+async function loadVisibleTarget(pool, req, id) {
+    const targetId = Number.parseInt(String(id), 10);
+    if (!Number.isInteger(targetId) || targetId <= 0) return null;
+    const userColumns = await getTableColumns(pool, 'Users');
+    // Someone in the same office who isn't linked to a clinic yet still counts.
+    const sameOffice = hasColumn(userColumns, 'SubscriptionId')
+        ? ` OR (u.SubscriptionId IS NOT NULL AND u.SubscriptionId = (SELECT TOP 1 c.SubscriptionId FROM Users c WHERE c.Id = @${TENANT_PARAM}))`
+        : '';
+    const result = await pool.request()
+        .input('targetId', sql.Int, targetId)
+        .input(TENANT_PARAM, sql.Int, getRequestUserId(req) || -1)
+        .query(`SELECT TOP 1 u.Id, u.Username, u.Role FROM Users u WHERE u.Id = @targetId AND (${tenantVisibleUserIdsClause('u.Id')}${sameOffice})`);
+    return (result.recordset && result.recordset[0]) || null;
+}
+
+function isPlatformAdminName(username) {
+    return String(username || '').trim().toLowerCase() === 'admin';
+}
+
+// Without Users > Edit Users, people can still keep their own profile up to date, but not
+// their pay, job, status, sign-in name, clinics or HR file.
+const SELF_EDITABLE_FIELDS = [
+    ['title', 'Title'], ['firstName', 'FirstName'], ['middleName', 'MiddleName'], ['lastName', 'LastName'],
+    ['gender', 'Gender'], ['dateOfBirth', 'DateOfBirth', 'date'], ['personalEmail', 'PersonalEmail'], ['workEmail', 'WorkEmail'],
+    ['homePhone', 'HomePhone'], ['cellPhone', 'CellPhone'], ['address', 'Address'], ['city', 'City'], ['state', 'State'], ['zipCode', 'ZipCode'],
+    ['ssn', 'SSN'],
+    ['emergencyContactName', 'EmergencyContactName'], ['emergencyContactRelationship', 'EmergencyContactRelationship'],
+    ['emergencyContactPhone', 'EmergencyContactPhone'], ['emergencyContactEmail', 'EmergencyContactEmail'],
+    ['profileImage', 'ProfileImage', 'max', ['photoData', 'PhotoData']], ['photoFileName', 'PhotoFileName'],
+    ['color', 'Color'], ['documents', 'Documents', 'json']
+];
+
+async function updateOwnProfile(pool, id, body, userColumns) {
+    const request = pool.request().input('id', sql.Int, Number(id));
+    const sets = [];
+    SELF_EDITABLE_FIELDS.forEach(([camel, column, kind, aliases]) => {
+        if (!hasColumn(userColumns, column)) return;
+        const keys = [camel, column].concat(aliases || []);
+        const key = keys.find((k) => hasOwn(body, k));
+        if (!key) return;
+        const raw = body[key];
+        const param = `p_${column}`;
+        if (kind === 'date') request.input(param, sql.Date, toNullableDate(raw));
+        else if (kind === 'json') request.input(param, sql.NVarChar(sql.MAX), toJsonString(raw));
+        else if (kind === 'max') request.input(param, sql.NVarChar(sql.MAX), toNullableString(raw));
+        else request.input(param, sql.NVarChar, toNullableString(raw));
+        sets.push(`[${column}] = @${param}`);
+    });
+    if (hasColumn(userColumns, 'ModifiedDate')) sets.push('ModifiedDate = GETUTCDATE()');
+    if (!sets.length) return 0;
+    const result = await request.query(`UPDATE Users SET ${sets.join(', ')} WHERE Id = @id`);
+    return Array.isArray(result.rowsAffected) ? result.rowsAffected.reduce((a, n) => a + Number(n || 0), 0) : 0;
+}
+
 async function getTableColumns(pool, tableName) {
     const result = await pool.request()
         .input('tableName', sql.NVarChar(128), tableName)
@@ -813,10 +869,21 @@ module.exports = async function (context, req) {
             const actor = req.authUser || null;
             const actorIsManager = isAdminOrManager(actor);
             const isSelf = !!actor && Number(id) === Number(actor.id);
-            if (!isSelf && !(await permissions.can(pool, req, 'users', 'edit'))) {
+            const target = await loadVisibleTarget(pool, req, id);
+            if (!target) {
+                context.res = { status: 404, headers, body: { error: 'User not found' } };
+                return;
+            }
+            if (isPlatformAdminName(target.Username) && !isPlatformAdminName(actor && actor.username)) {
+                context.res = { status: 403, headers, body: { error: 'Only the admin account can change the admin account.', code: 'PERMISSION_DENIED' } };
+                return;
+            }
+            const actorCanEditOthers = await permissions.can(pool, req, 'users', 'edit');
+            if (!isSelf && !actorCanEditOthers) {
                 context.res = { status: 403, headers, body: { error: "You don't have permission to change other people's profiles.", code: 'PERMISSION_DENIED' } };
                 return;
             }
+            const restrictedSelf = isSelf && !actorCanEditOthers;
             const actorCanManagePermissions = actorIsManager || await permissions.can(pool, req, 'users', 'manage_permissions');
             const requestedRole = body ? (body.role ?? body.Role) : undefined;
             if (actorCanManagePermissions && requestedRole && permissions.isAdminRole(requestedRole) && !actorIsAdmin(actor)) {
@@ -860,6 +927,19 @@ module.exports = async function (context, req) {
             let userColumns = await getTableColumns(pool, 'Users');
             userColumns = await ensureUserPermissionsStorage(pool, userColumns);
             const hasUsersHrInfoColumn = hasColumn(userColumns, 'HRInfo');
+
+            if (restrictedSelf) {
+                const flag = (name) => body && (body[name] === true || String(body[name] || '').toLowerCase() === 'true');
+                if (flag('hrInfoOnly') || flag('HRInfoOnly') || flag('deactivateOnly') || flag('DeactivateOnly')) {
+                    context.res = { status: 403, headers, body: { error: 'Ask a manager to change this part of your profile.', code: 'PERMISSION_DENIED' } };
+                    return;
+                }
+                const changed = await updateOwnProfile(pool, id, body || {}, userColumns);
+                context.res = changed > 0 || !body
+                    ? { status: 200, headers, body: { message: 'Profile updated', user: { Id: Number(id) } } }
+                    : { status: 200, headers, body: { message: 'Nothing to change', user: { Id: Number(id) } } };
+                return;
+            }
 
             if (body && (
                 body.hrInfoOnly === true || body.HRInfoOnly === true ||
@@ -1197,6 +1277,15 @@ module.exports = async function (context, req) {
         } else if (req.method === 'DELETE' && id) {
             if (!(await permissions.can(pool, req, 'users', 'delete'))) {
                 context.res = { status: 403, headers, body: { error: "You don't have permission to delete users. Ask an admin to change it in Manage Permissions.", code: 'PERMISSION_DENIED' } };
+                return;
+            }
+            const target = await loadVisibleTarget(pool, req, id);
+            if (!target) {
+                context.res = { status: 404, headers, body: { error: 'User not found' } };
+                return;
+            }
+            if (isPlatformAdminName(target.Username)) {
+                context.res = { status: 403, headers, body: { error: 'The admin account can\'t be removed.', code: 'PERMISSION_DENIED' } };
                 return;
             }
             const userColumns = await getTableColumns(pool, 'Users');
