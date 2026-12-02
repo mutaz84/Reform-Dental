@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<title>Patient form</title>
+<title>Form</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
-<script src="forms-render.js?v=20261201-forms-v232"></script>
+<script src="forms-render.js?v=20261202-onboarding-v235"></script>
 <style>
   :root { --ink: #1C1D1F; --muted: #5B5F66; --line: #E4E2DC; --brand: #0F5E75; }
   * { box-sizing: border-box; }
@@ -49,7 +49,7 @@
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><h1 id="title">Patient form</h1><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Private link</span></div></header>
+<header class="top"><div class="top-in"><h1 id="title">Form</h1><span class="lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Private link</span></div></header>
 <main id="main"><div class="center"><div class="spinner" aria-label="Loading"></div></div></main>
 <div class="bar" id="bar" hidden><div class="bar-in"><p>Your answers go only to the office that sent you this link.</p><button class="send" id="send" type="button">Send</button></div></div>
 <script>
@@ -99,7 +99,7 @@
     main.innerHTML = '<div class="card">' + html + '</div><div class="foot">Please don’t share this link. It works once.</div>';
     var holder = document.getElementById('form');
     if (layout === 'paper') { holder.className = 'paper-wrap'; }
-    F.render(holder, design, { mode: 'fill', layout: layout, values: values, onChange: function () { saveDraft(); clearMark(); } });
+    F.render(holder, design, { mode: 'fill', layout: layout, values: values, onChange: function () { saveDraft(); clearMark(); }, onUpload: upload });
     if (layout === 'paper') {
       var page = F.pageSize(design).w, avail = holder.clientWidth - 32;
       if (avail < page) holder.querySelector('.rdf-pages').style.zoom = Math.max(0.5, avail / page);
@@ -108,6 +108,22 @@
       b.addEventListener('click', function () { layout = b.getAttribute('data-layout'); draw(); });
     });
     bar.hidden = false;
+  }
+  // Files go to the office as soon as they're picked; the answer keeps only the file's key and name.
+  function upload(file, key) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('That file couldn’t be read. Please try another one.')); };
+      reader.onload = function () {
+        var data = String(reader.result || '');
+        call('POST', { upload: { field: key, name: file.name, type: file.type, data: data.slice(data.indexOf(',') + 1) } }).then(function (r) {
+          if (r.ok && r.data.file) { resolve(r.data.file); return; }
+          if (r.status === 409 || r.status === 410 || r.status === 404) { screen('no', closedTitle(r.data.code), r.data.error || ''); }
+          reject(new Error(r.data.error || 'The file wasn’t sent. Please try again.'));
+        }).catch(function () { reject(new Error('The file wasn’t sent. Please check your internet connection and try again.')); });
+      };
+      reader.readAsDataURL(file);
+    });
   }
   function clearMark() {
     // Remove the red marks as soon as something is answered.
@@ -155,7 +171,7 @@
   call('GET').then(function (r) {
     if (!r.ok) { screen('no', closedTitle(r.data.code), r.data.error || 'Please ask the office for a new link.'); return; }
     design = F.normalizeDesign(r.data.design);
-    document.title = (design.name || r.data.formName || 'Patient form');
+    document.title = (design.name || r.data.formName || 'Form');
     document.getElementById('title').textContent = document.title;
     values = loadDraft();
     draw();

@@ -884,7 +884,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261202-team-access-v234';
+                const buildVersion = '20261202-onboarding-v235';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -1633,13 +1633,14 @@
     <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="reform-ux.css?v=20261125-ux8">
-    <link rel="stylesheet" href="forms-builder.css?v=20261201-forms-v232">
+    <link rel="stylesheet" href="forms-builder.css?v=20261202-onboarding-v235">
     <script src="reform-ux.js?v=20261125-ux8" defer></script>
-    <script src="forms-render.js?v=20261201-forms-v232" defer></script>
-    <script src="forms-templates.js?v=20261201-forms-v232" defer></script>
-    <script src="forms-qr.js?v=20261201-forms-v232" defer></script>
-    <script src="forms-builder.js?v=20261201-forms-v232" defer></script>
+    <script src="forms-render.js?v=20261202-onboarding-v235" defer></script>
+    <script src="forms-templates.js?v=20261202-onboarding-v235" defer></script>
+    <script src="forms-qr.js?v=20261202-onboarding-v235" defer></script>
+    <script src="forms-builder.js?v=20261202-onboarding-v235" defer></script>
     <script src="access-manager.js?v=20261202-team-access-v234" defer></script>
+    <script src="onboarding.js?v=20261202-onboarding-v235" defer></script>
     <script>
     /* Patient Forms page: connects the app (permissions, office details, old Stationary designs) to the builder. */
     (function () {
@@ -1677,6 +1678,7 @@
                 }));
             }).catch(function () { return list; });
         }
+        window.rdOfficeInfo = office;
         window.rdMountPatientForms = function () {
             var host = document.getElementById('patientFormsHost');
             if (!host) return;
@@ -15023,6 +15025,7 @@
                 document.body.classList.add('manage-users-active');
                 modal.style.display = 'flex';
                 displayUsersList();
+                if (window.rdOnboarding) { try { window.rdOnboarding.refresh(); } catch (_) {} }
 
                 // Refresh users in background so opening/docking is never blocked by API latency.
                 if (typeof syncUsersFromAPI === 'function' && !window.__syncUsersInProgress) {
@@ -15569,6 +15572,7 @@
                     addBtn.dataset.rdHiddenForCreate = '1';
                     addBtn.style.display = 'none';
                 }
+                if (window.rdOnboarding) { try { window.rdOnboarding.syncButton(); } catch (_) {} }
                 applyHeaderTitle();
                 return true;
             };
@@ -15587,6 +15591,7 @@
                     addBtn.style.display = '';
                     delete addBtn.dataset.rdHiddenForCreate;
                 }
+                if (window.rdOnboarding) { try { window.rdOnboarding.syncButton(); } catch (_) {} }
                 const headerTitle = getUserManagementHeaderTitle();
                 if (headerTitle && headerTitle.dataset.rdOriginalHtml) {
                     headerTitle.innerHTML = headerTitle.dataset.rdOriginalHtml;
@@ -16568,6 +16573,17 @@
 
             const usersDict = loadUsers() || {};
             const allUsernames = Object.keys(usersDict);
+            // Statuses can arrive as "active" or "Active"; compare and show them one way.
+            const teamStatus = (u) => {
+                const s = String((u && u.employeeStatus) || '').trim();
+                const k = s.toLowerCase();
+                if (!s || k === 'active') return 'Active';
+                if (k === 'inactive') return 'Inactive';
+                if (k === 'on leave' || k === 'onleave') return 'On Leave';
+                if (k === 'terminated') return 'Terminated';
+                if (k === 'archived') return 'Archived';
+                return s;
+            };
 
             // Sync legacy search input with the new toolbar input.
             const newSearch = document.getElementById('usersPageSearch');
@@ -16655,7 +16671,7 @@
 
             // Status filter
             if (statusFilter) {
-                records = records.filter(({ user }) => String(user.employeeStatus || 'Active') === statusFilter);
+                records = records.filter(({ user }) => teamStatus(user) === statusFilter);
             }
 
             // Job title filter
@@ -16664,8 +16680,8 @@
             }
 
             // Summary filter
-            if (summaryFilter === 'active')   records = records.filter(({ user }) => String(user.employeeStatus || 'Active') === 'Active');
-            if (summaryFilter === 'leave')    records = records.filter(({ user }) => String(user.employeeStatus || '') === 'On Leave');
+            if (summaryFilter === 'active')   records = records.filter(({ user }) => teamStatus(user) === 'Active');
+            if (summaryFilter === 'leave')    records = records.filter(({ user }) => teamStatus(user) === 'On Leave');
             if (summaryFilter === 'inactive') records = records.filter(({ user }) => {
                 const s = String(user.employeeStatus || '').toLowerCase();
                 return s === 'inactive' || s === 'terminated' || s === 'archived';
@@ -16678,7 +16694,7 @@
             } else if (sortBy === 'jobTitle') {
                 records.sort((a, b) => String(a.user.jobTitle || '').localeCompare(String(b.user.jobTitle || '')) || String(a.user.name || a.username).localeCompare(String(b.user.name || b.username)));
             } else if (sortBy === 'status') {
-                records.sort((a, b) => String(a.user.employeeStatus || '').localeCompare(String(b.user.employeeStatus || '')) || String(a.user.name || a.username).localeCompare(String(b.user.name || b.username)));
+                records.sort((a, b) => teamStatus(a.user).localeCompare(teamStatus(b.user)) || String(a.user.name || a.username).localeCompare(String(b.user.name || b.username)));
             } else {
                 records.sort((a, b) => String(a.user.name || a.username).localeCompare(String(b.user.name || b.username)));
             }
@@ -16723,8 +16739,8 @@
             if (summaryHost) {
                 const allNotStaff = allUsernames.filter((u) => usersDict[u]?.onStaff === false).length;
                 const staffUsernames = allUsernames.filter((u) => usersDict[u]?.onStaff !== false);
-                const allActive = staffUsernames.filter((u) => String(usersDict[u]?.employeeStatus || 'Active') === 'Active').length;
-                const allLeave  = staffUsernames.filter((u) => String(usersDict[u]?.employeeStatus || '') === 'On Leave').length;
+                const allActive = staffUsernames.filter((u) => teamStatus(usersDict[u]) === 'Active').length;
+                const allLeave  = staffUsernames.filter((u) => teamStatus(usersDict[u]) === 'On Leave').length;
                 const allInactive = staffUsernames.filter((u) => {
                     const s = String(usersDict[u]?.employeeStatus || '').toLowerCase();
                     return s === 'inactive' || s === 'terminated' || s === 'archived';
@@ -16768,7 +16784,7 @@
                 const { username, user, rawApiUser, rawOffice, userId } = rec;
                 const displayName = user.name || `${user.firstName || ''} ${user.lastName || ''}`.trim() || username;
                 const role = String(user.role || 'user').toLowerCase();
-                const status = user.employeeStatus || 'Active';
+                const status = teamStatus(user);
                 const sColor = statusColors[status] || '#6b7280';
                 const rColor = roleColors[role] || '#6b7280';
                 const isArchived = String(status).toLowerCase() === 'inactive' || String(status).toLowerCase() === 'terminated' || String(status).toLowerCase() === 'archived';
@@ -94589,6 +94605,9 @@ document.addEventListener('keydown', function(e) {
                 Team
             </h3>
             <div style="display:flex; align-items:center; gap:0.6rem;">
+                <button id="usersOnboardBtn" type="button" onclick="if (window.rdOnboarding) window.rdOnboarding.start(); return false;" title="Send a new team member their onboarding forms" style="display:none; align-items:center; gap:0.45rem; padding:0.55rem 1.1rem; height:40px; border-radius:8px; font-weight:600; border:1px solid var(--accent-primary, #0ea5e9); background:var(--card-bg); color:var(--accent-primary, #0284c7); cursor:pointer;" data-rd-btn="skip">
+                    <i class="fas fa-clipboard-list"></i>Start onboarding
+                </button>
                 <button id="usersAddBtn" type="button" class="btn-primary" onclick="openAddUserModal(); return false;" style="display:inline-flex; align-items:center; gap:0.45rem; padding:0.55rem 1.1rem; height:40px; border-radius:8px; font-weight:600; box-shadow:0 2px 8px rgba(0,0,0,0.08);">
                     <i class="fas fa-user-plus"></i>Add Team Member
                 </button>
@@ -94671,6 +94690,9 @@ document.addEventListener('keydown', function(e) {
                     <span id="usersManagementResultCount"><strong>0</strong> users</span>
                 </div>
             </div>
+
+            <!-- Onboarding in progress (onboarding.js) -->
+            <div id="usersOnboardingStrip" hidden></div>
 
             <!-- Summary cards (clickable filters) -->
             <div style="display:grid; grid-template-columns:repeat(4, minmax(120px, 1fr)); gap:0.65rem; margin-bottom:0.8rem;" id="usersSummaryCards"></div>
@@ -102313,7 +102335,15 @@ async function syncUsersFromAPI(options = {}) {
             staffType: user.StaffType || user.staffType || 'non-clinical',
             employeeType: user.EmployeeType || user.employeeType || 'full-time',
             department: pickFirstNonEmpty(user.Department, user.department, user.OfficeLocation, user.officeLocation, existing.department),
-            employeeStatus: user.EmployeeStatus || user.employeeStatus || 'active',
+            employeeStatus: (function (raw) {
+                const s = String(raw || '').trim();
+                const k = s.toLowerCase();
+                if (!s || k === 'active') return 'Active';
+                if (k === 'inactive') return 'Inactive';
+                if (k === 'on leave' || k === 'onleave') return 'On Leave';
+                if (k === 'terminated') return 'Terminated';
+                return s;
+            })(user.EmployeeStatus || user.employeeStatus),
             hireDate: user.HireDate || user.hireDate || '',
             nextReviewDate: pickFirstNonEmpty(user.NextReviewDate, user.nextReviewDate, existing.nextReviewDate),
             officeLocation: resolvedOfficeLocation,
