@@ -28,6 +28,7 @@ const CATALOG = {
     insights: ['chat'],
     patient_forms: ['view', 'edit', 'send', 'view_answers', 'delete'],
     notes: ['office', 'manage_office'],
+    library: ['view', 'record', 'restricted', 'manage'],
     reports: ['view', 'export'],
     system: ['reset_data', 'manage_settings']
 };
@@ -47,7 +48,8 @@ const OVERRIDES = {
         calendar: { manage_layouts: 'hidden', move_events: 'full' },
         insights: { chat: 'full' },
         patient_forms: { edit: 'full', send: 'full' },
-        notes: { office: 'full', manage_office: 'full' }
+        notes: { office: 'full', manage_office: 'full' },
+        library: { view: 'full', record: 'full', restricted: 'full', manage: 'full' }
     },
     user: {
         instruments: { view: 'readonly' },
@@ -59,7 +61,9 @@ const OVERRIDES = {
         // Front desk staff send intake forms and read what patients filled in.
         patient_forms: { view: 'readonly', send: 'full', view_answers: 'full' },
         // Everyone can read and add to the office's sticky-note board.
-        notes: { office: 'full' }
+        notes: { office: 'full' },
+        // Everyone can open the Library, add to it and record meetings; restricted items and managing stay with managers.
+        library: { view: 'full', record: 'full' }
     }
 };
 
