@@ -263,7 +263,8 @@ function calendarInfo(a, m, ev) {
         eventId: m.EventId, missing: false, visible: ev.Visible, title: ev.Visible ? (ev.Title || '') : '',
         startsAt: a.tz ? libCal.localFromUtc(ev.StartDateTime, a.tz) : localIso(m.StartsAt),
         endsAt: a.tz ? libCal.localFromUtc(ev.EndDateTime, a.tz) : null,
-        location: ev.Location || ''
+        location: ev.Location || '',
+        link: ev.Visible ? (ev.MeetingLink || '') : ''
     };
 }
 

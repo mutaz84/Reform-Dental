@@ -884,7 +884,7 @@
     <link rel="stylesheet" href="dental-rail.css?v=20260714-view-tools-menu-v93">
     <script>
         (function() {
-                const buildVersion = '20261203-library-calendar-v238';
+                const buildVersion = '20261204-event-types-v239';
             const host = window.location.hostname || '';
             if (!/azurestaticapps\.net$/i.test(host)) return;
 
@@ -1643,7 +1643,7 @@
     <script src="access-manager.js?v=20261202-team-access-v234" defer></script>
     <script src="onboarding.js?v=20261202-onboarding-v235" defer></script>
     <script src="notes.js?v=20261202-sticky-notes-v236" defer></script>
-    <script src="library.js?v=20261203-library-calendar-v238" defer></script>
+    <script src="library.js?v=20261204-event-types-v239" defer></script>
     <script>
     /* Patient Forms page: connects the app (permissions, office details, old Stationary designs) to the builder. */
     (function () {
@@ -59519,10 +59519,12 @@
             if (id && typeof window.editDashboardEvent === 'function' && dashboardCalendarEntryCanModify(entry)) {
                 actions.push({ label: 'Edit', icon: 'fas fa-edit', primary: true, run: () => window.editDashboardEvent(id) });
             }
-            // Meeting notes live in the Library (library.js); not for time off.
+            const joinLink = dashboardNormalizeMeetingLink(record.meetingLink || record.MeetingLink || '');
+            if (joinLink) actions.push({ label: 'Join meeting', icon: 'fas fa-video', run: () => window.open(joinLink, '_blank', 'noopener') });
+            // Meeting notes live in the Library (library.js); not for time off, closures, reminders or deadlines.
             const eventKind = String(record.eventType || record.EventType || record.type || record.Type || '').toLowerCase();
             if (/^\d+$/.test(id) && window.rdLibrary && typeof window.rdLibrary.openForEvent === 'function' && window.rdLibrary.canOpen()
-                && !/(pto|leave|vacation|holiday|sick|time.?off|absen|out.?of.?office)/.test(eventKind)) {
+                && !/(pto|leave|vacation|holiday|sick|time.?off|absen|out.?of.?office|closure|reminder|deadline|duty)/.test(eventKind)) {
                 actions.push({ label: 'Meeting notes', icon: 'fas fa-book-open', run: () => window.rdLibrary.openForEvent(id) });
             }
             rdShowDetails({
@@ -59531,8 +59533,9 @@
                 title: entry.title || 'Calendar event',
                 rows: [
                     ['When', when],
-                    ['Type', record.eventType || record.EventType || record.type || record.Type],
-                    ['Location', entry.location || record.location || record.Location],
+                    ['Type', dashboardEventTypeLabel(record.eventType || record.EventType || record.type || record.Type)],
+                    ['Where', entry.location || record.location || record.Location],
+                    ['Meeting link', joinLink || ''],
                     ['People', entry.attendeesText || record.attendeesText || dashboardEventAttendeesText(record.attendees || record.Attendees || '')],
                     ['Created by', entry.createdByName || record.createdByName]
                 ],
@@ -60835,6 +60838,13 @@
             form.hidden = !nextVisible;
             form.style.display = nextVisible ? 'grid' : 'none';
             if (!form.hidden) {
+                const placeSelect = document.getElementById('dashboardEventPlace');
+                if (placeSelect) {
+                    const keep = placeSelect.value;
+                    placeSelect.innerHTML = dashboardEventPlaceOptionsHtml(keep);
+                    placeSelect.value = Array.from(placeSelect.options).some(option => option.value === keep) ? keep : '';
+                    syncDashboardEventPlace(false);
+                }
                 if (typeof window.syncDashboardEventScopeFormControls === 'function') window.syncDashboardEventScopeFormControls(false);
                 if (typeof window.syncDashboardEventTypeFormControls === 'function') window.syncDashboardEventTypeFormControls(true);
                 document.getElementById('dashboardEventTitle')?.focus();
@@ -60865,6 +60875,133 @@
             const key = String(type || 'appointment').trim().toLowerCase() || 'appointment';
             return configs[key] || configs.appointment;
         }
+
+        // The Add event form's type list, like Outlook's: the everyday ones first.
+        // (Time off comes from Requests, so it isn't offered here.)
+        const DASHBOARD_EVENT_FORM_TYPES = [
+            { label: 'Most used', values: ['meeting', 'appointment', 'training', 'reminder'] },
+            { label: 'Office', values: ['vendor-visit', 'equipment-service', 'maintenance', 'announcement', 'deadline', 'project'] },
+            { label: 'Closures', values: ['office-closure', 'holiday'] },
+            { label: 'Other', values: ['other'] }
+        ];
+        const DASHBOARD_EVENT_TYPE_LABELS = {
+            meeting: 'Meeting', appointment: 'Appointment', training: 'Training', reminder: 'Reminder', 'vendor-visit': 'Vendor visit',
+            'equipment-service': 'Equipment service', maintenance: 'Maintenance', announcement: 'Announcement', deadline: 'Deadline', project: 'Project',
+            'office-closure': 'Office closure', holiday: 'Holiday', other: 'Other', duty: 'Duty', 'time-off': 'Time off', pto: 'PTO', vacation: 'Vacation', 'sick-leave': 'Sick leave'
+        };
+        function dashboardEventTypeLabel(type) {
+            const key = String(type || '').trim().toLowerCase();
+            if (!key) return '';
+            return DASHBOARD_EVENT_TYPE_LABELS[key] || key.replace(/[-_]+/g, ' ').replace(/^\w/, c => c.toUpperCase());
+        }
+        function dashboardEventFormTypeOptionsHtml(selectedType = 'meeting') {
+            const selected = String(selectedType || 'meeting').trim().toLowerCase() || 'meeting';
+            const groups = DASHBOARD_EVENT_FORM_TYPES.slice();
+            if (!groups.some(group => group.values.includes(selected))) groups.push({ label: 'This event', values: [selected] });
+            return groups.map(group => `<optgroup label="${escapeDashboardHtml(group.label)}">${group.values.map(value => `<option value="${escapeDashboardHtml(value)}"${value === selected ? ' selected' : ''}>${escapeDashboardHtml(dashboardEventTypeLabel(value))}</option>`).join('')}</optgroup>`).join('');
+        }
+
+        // Where an event happens: one of the office's rooms (Manage Rooms), a vendor, online, or somewhere else.
+        function dashboardEventPlaceRooms() {
+            const md = window.masterData;
+            let clinicId = null;
+            try { clinicId = (typeof getSelectedClinicMetadata === 'function' ? getSelectedClinicMetadata() : null)?.selectedClinicId || null; } catch (_) {}
+            const list = clinicId && typeof md?.getRoomsByClinic === 'function' ? md.getRoomsByClinic(clinicId) : (Array.isArray(md?.rooms) ? md.rooms : []);
+            const seen = new Set();
+            return (list || []).filter(room => room && String(room.name || room.roomName || '').trim() && String(room.status || 'active').toLowerCase() !== 'inactive')
+                .map(room => ({ id: room.dbId || room.roomID || null, name: String(room.name || room.roomName).trim(), clinic: String(room.clinicName || '').trim() }))
+                .filter(room => { const key = `${room.id || room.name}|${room.clinic}`; if (seen.has(key)) return false; seen.add(key); return true; })
+                .sort((a, b) => a.name.localeCompare(b.name) || a.clinic.localeCompare(b.clinic));
+        }
+        function dashboardEventPlaceVendors() {
+            const list = typeof loadVendors === 'function' ? (loadVendors() || []) : [];
+            return list.filter(vendor => vendor && String(vendor.vendorName || vendor.name || '').trim() && !vendor.archivedDate)
+                .map(vendor => ({
+                    id: String(vendor.vendorID || vendor.dbId || vendor.id || vendor.vendorName),
+                    name: String(vendor.vendorName || vendor.name).trim(),
+                    address: [vendor.address, vendor.city, vendor.state].map(part => String(part || '').trim()).filter(Boolean).join(', '),
+                    favorite: !!vendor.isFavorite
+                }))
+                .sort((a, b) => (Number(b.favorite) - Number(a.favorite)) || a.name.localeCompare(b.name));
+        }
+        function dashboardEventVendorPlace(vendor) { return vendor.address ? `${vendor.name} — ${vendor.address}` : vendor.name; }
+        function dashboardEventPlaceOptionsHtml(selected = '') {
+            const rooms = dashboardEventPlaceRooms();
+            const vendors = dashboardEventPlaceVendors();
+            const clinics = new Set(rooms.map(room => room.clinic).filter(Boolean));
+            const option = (value, label) => `<option value="${escapeDashboardHtml(value)}"${value === selected ? ' selected' : ''}>${escapeDashboardHtml(label)}</option>`;
+            let html = option('', 'No place');
+            html += `<optgroup label="In the office">${rooms.length
+                ? rooms.map(room => option(room.id ? `room:${room.id}` : `room-name:${room.name}`, clinics.size > 1 && room.clinic ? `${room.name} · ${room.clinic}` : room.name)).join('')
+                : '<option value="__norooms" disabled>No rooms yet (add them in Manage Rooms)</option>'}</optgroup>`;
+            if (vendors.length) html += `<optgroup label="Vendors">${vendors.map(vendor => option(`vendor:${vendor.id}`, dashboardEventVendorPlace(vendor))).join('')}</optgroup>`;
+            html += `<optgroup label="Outside the office">${option('__online', 'Online meeting (link)')}${option('__other', 'Another place (type the address)')}</optgroup>`;
+            return html;
+        }
+        function dashboardEventPlaceFromValue(value) {
+            const v = String(value || '');
+            const none = { kind: 'none', location: '', roomId: null };
+            if (v === '__online') return { kind: 'online', location: 'Online', roomId: null };
+            if (v === '__other') return { kind: 'other', location: '', roomId: null };
+            if (v.startsWith('room:')) {
+                const room = dashboardEventPlaceRooms().find(item => String(item.id) === v.slice(5));
+                return room ? { kind: 'room', location: room.name, roomId: Number(room.id) || null } : none;
+            }
+            if (v.startsWith('room-name:')) return { kind: 'room', location: v.slice(10), roomId: null };
+            if (v.startsWith('vendor:')) {
+                const vendor = dashboardEventPlaceVendors().find(item => item.id === v.slice(7));
+                return vendor ? { kind: 'vendor', location: dashboardEventVendorPlace(vendor), roomId: null } : none;
+            }
+            return none;
+        }
+        // Which picker choice fits a saved event (older events just have text).
+        function dashboardEventPlaceValueFor(record) {
+            const location = String(record?.location || record?.Location || '').trim();
+            const link = String(record?.meetingLink || record?.MeetingLink || '').trim();
+            const roomId = record?.roomId || record?.RoomId;
+            const rooms = dashboardEventPlaceRooms();
+            if (roomId) {
+                const room = rooms.find(item => String(item.id) === String(roomId));
+                if (room) return { value: `room:${room.id}`, text: '' };
+            }
+            if (!location) return { value: link ? '__online' : '', text: '' };
+            if (/^online$/i.test(location)) return { value: '__online', text: '' };
+            const room = rooms.find(item => item.name.toLowerCase() === location.toLowerCase());
+            if (room) return { value: room.id ? `room:${room.id}` : `room-name:${room.name}`, text: '' };
+            const vendor = dashboardEventPlaceVendors().find(item => location === item.name || location === dashboardEventVendorPlace(item) || location.startsWith(`${item.name} — `));
+            if (vendor) return { value: `vendor:${vendor.id}`, text: '' };
+            return { value: '__other', text: location };
+        }
+        // '' when empty, null when it isn't a usable web address.
+        function dashboardNormalizeMeetingLink(text) {
+            let value = String(text || '').trim();
+            if (!value) return '';
+            if (!/^[a-z][a-z0-9+.-]*:/i.test(value) && /^[\w-]+(\.[\w-]+)+([/?#]|$)/.test(value)) value = `https://${value}`;
+            if (value.length > 500 || !/^https?:\/\/[^\s<>"'`]+$/i.test(value)) return null;
+            try { const url = new URL(value); return url.hostname ? url.toString() : null; } catch (_) { return null; }
+        }
+        function syncDashboardEventPlace(fromUser = false) {
+            const select = document.getElementById('dashboardEventPlace');
+            const place = document.getElementById('dashboardEventLocation');
+            const link = document.getElementById('dashboardEventLink');
+            if (!select || !place || !link) return;
+            const value = select.value;
+            const online = value === '__online';
+            const other = value === '__other';
+            place.style.display = other ? '' : 'none';
+            link.style.display = online || other || value.startsWith('vendor:') ? '' : 'none';
+            link.placeholder = online ? 'Meeting link (Zoom, Teams, Google Meet)' : 'Meeting link, if there is one';
+            if (fromUser) { if (online) link.focus(); else if (other) place.focus(); }
+        }
+        window.syncDashboardEventPlace = syncDashboardEventPlace;
+        // Shared with the Library's "Add to calendar".
+        window.rdEventPlaces = {
+            optionsHtml: (selected) => dashboardEventPlaceOptionsHtml(selected),
+            fromValue: (value) => dashboardEventPlaceFromValue(value),
+            valueFor: (record) => dashboardEventPlaceValueFor(record),
+            normalizeLink: (text) => dashboardNormalizeMeetingLink(text),
+            typeLabel: (type) => dashboardEventTypeLabel(type)
+        };
 
         function dashboardEventTypeGroups() {
             return [
@@ -60931,7 +61068,7 @@
             if (typeEl) {
                 if (typeEl.tagName === 'SELECT') {
                     if (!Array.from(typeEl.options || []).some(option => option.value === selected)) {
-                        typeEl.innerHTML = dashboardEventTypeOptionsHtml(selected, picker ? group.key : '');
+                        typeEl.innerHTML = picker ? dashboardEventTypeOptionsHtml(selected, group.key) : dashboardEventFormTypeOptionsHtml(selected);
                     } else if (picker && typeEl.dataset.dashboardEventTypeCategory !== group.key) {
                         typeEl.innerHTML = dashboardEventTypeOptionsHtml(selected, group.key);
                         typeEl.dataset.dashboardEventTypeCategory = group.key;
@@ -60955,7 +61092,7 @@
             const typeEl = document.getElementById('dashboardEventType');
             if (!typeEl) return;
             const picker = document.querySelector('[data-dashboard-event-type-picker="true"]');
-            if (typeEl.tagName === 'SELECT') typeEl.innerHTML = dashboardEventTypeOptionsHtml(selected, picker ? group.key : '');
+            if (typeEl.tagName === 'SELECT') typeEl.innerHTML = picker ? dashboardEventTypeOptionsHtml(selected, group.key) : dashboardEventFormTypeOptionsHtml(selected);
             typeEl.dataset.dashboardEventTypeCategory = group.key;
             typeEl.value = selected;
             if (typeof window.syncDashboardEventTypeFormControls === 'function') window.syncDashboardEventTypeFormControls(!!preserveExistingRange);
@@ -61000,6 +61137,11 @@
             const scopeEl = document.getElementById('dashboardEventScope');
             if (scopeEl) scopeEl.value = scope === 'office' ? 'office' : 'mine';
             syncDashboardEventScopeFormControls(true);
+            const typeEl = document.getElementById('dashboardEventType');
+            if (typeEl && typeEl.tagName === 'SELECT' && !typeEl.dataset.touched && !String(document.getElementById('dashboardEventEditId')?.value || '').trim()) {
+                const wanted = scope === 'office' ? 'meeting' : 'appointment';
+                if (typeEl.value !== wanted && typeof window.selectDashboardEventType === 'function') window.selectDashboardEventType(wanted, true);
+            }
         };
         window.syncDashboardEventScopeFormControls = syncDashboardEventScopeFormControls;
 
@@ -61057,8 +61199,10 @@
                 dashboardEventEditId: '',
                 dashboardEventTitle: '',
                 dashboardEventDescription: '',
-                dashboardEventType: 'meeting',
+                dashboardEventType: dashboardCalendarScope === 'office' ? 'meeting' : 'appointment',
                 dashboardEventScope: dashboardCalendarScope === 'office' ? 'office' : 'mine',
+                dashboardEventPlace: '',
+                dashboardEventLink: '',
                 dashboardEventDateMode: 'single',
                 dashboardEventColumn: '',
                 dashboardEventLocation: '',
@@ -61073,6 +61217,9 @@
                 if (element) element.value = value;
             });
             updateDashboardEventPeoplePicker('');
+            const typeEl = document.getElementById('dashboardEventType');
+            if (typeEl) delete typeEl.dataset.touched;
+            syncDashboardEventPlace(false);
             syncDashboardEventScopeFormControls(true);
             syncDashboardEventTypeFormControls(false);
         }
@@ -61089,7 +61236,13 @@
             const eventScope = dashboardEventFormScope();
             const columnValue = eventScope === 'office' ? String(document.getElementById('dashboardEventColumn')?.value || '') : '';
             const [calendarLayoutId = '', calendarColumnId = ''] = columnValue.split(':');
-            const location = String(document.getElementById('dashboardEventLocation')?.value || '').trim();
+            const placeChoice = dashboardEventPlaceFromValue(document.getElementById('dashboardEventPlace')?.value || '');
+            const typedPlace = String(document.getElementById('dashboardEventLocation')?.value || '').trim();
+            const meetingLink = ['online', 'other', 'vendor'].includes(placeChoice.kind) ? dashboardNormalizeMeetingLink(document.getElementById('dashboardEventLink')?.value || '') : '';
+            const location = placeChoice.kind === 'other' ? typedPlace : placeChoice.location;
+            const placeProblem = meetingLink === null ? 'That meeting link doesn’t look right. Paste the whole link, starting with https://'
+                : (placeChoice.kind === 'online' && !meetingLink ? 'Paste the meeting link for an online meeting.'
+                : (placeChoice.kind === 'other' && !typedPlace ? 'Type the address or place, or pick another option under Where.' : ''));
             const rawAttendees = (typeof normalizeEventAttendees === 'function') ? normalizeEventAttendees(document.getElementById('dashboardEventAttendees')?.value || '') : [];
             const attendees = eventScope === 'office' ? rawAttendees : [];
             const dateValue = String(document.getElementById('dashboardEventDate')?.value || '').trim();
@@ -61112,6 +61265,10 @@
                 if (typeof showNotification === 'function') showNotification('Choose people for office events, or switch to Personal.', 'warning');
                 return;
             }
+            if (placeProblem) {
+                if (typeof showNotification === 'function') showNotification(placeProblem, 'warning');
+                return;
+            }
             const start = new Date(`${dateValue}T${normalizedStartTime}`);
             const end = new Date(`${normalizedEndDate}T${normalizedEndTime}`);
             if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start || (usesTimes && end <= start)) {
@@ -61123,7 +61280,7 @@
             const editingId = String(document.getElementById('dashboardEventEditId')?.value || '').trim();
             const savingToMine = eventScope === 'mine';
             const eventColor = typeConfig.color || '#0e9384';
-            const resolvedLocation = location || selectedClinicMeta?.selectedClinicName || '';
+            const resolvedLocation = location;
             const eventRecord = {
                 id: editingId || `dashboard-event-${Date.now()}`,
                 title,
@@ -61131,6 +61288,8 @@
                 start: start.toISOString(),
                 end: end.toISOString(),
                 location: resolvedLocation,
+                roomId: placeChoice.roomId,
+                meetingLink: meetingLink || '',
                 createdBy: creator.id,
                 createdByName: creator.name,
                 organizerUserId: savingToMine ? creator.id : null,
@@ -61225,11 +61384,18 @@
             const columnSelect = document.getElementById('dashboardEventColumn');
             columnSelect.innerHTML = dashboardCalendarColumnOptions(columnValue);
             columnSelect.value = columnValue;
-            document.getElementById('dashboardEventLocation').value = eventRecord.location || eventRecord.Location || eventRecord.clinicName || eventRecord.ClinicName || '';
+            const place = dashboardEventPlaceValueFor(eventRecord);
+            const placeSelect = document.getElementById('dashboardEventPlace');
+            if (placeSelect) { placeSelect.innerHTML = dashboardEventPlaceOptionsHtml(place.value); placeSelect.value = place.value; }
+            document.getElementById('dashboardEventLocation').value = place.text;
+            const linkInput = document.getElementById('dashboardEventLink');
+            if (linkInput) linkInput.value = eventRecord.meetingLink || eventRecord.MeetingLink || '';
+            syncDashboardEventPlace(false);
             updateDashboardEventPeoplePicker(eventRecord.attendeesText || dashboardEventAttendeesText(eventRecord.attendees || eventRecord.Attendees || ''));
             const eventType = String(eventRecord.type || eventRecord.eventType || 'appointment').toLowerCase();
             if (typeof window.selectDashboardEventType === 'function') window.selectDashboardEventType(eventType, true);
             else document.getElementById('dashboardEventType').value = eventType;
+            document.getElementById('dashboardEventType').dataset.touched = '1';
             document.getElementById('dashboardEventDate').value = dashboardLocalDateIso(start);
             document.getElementById('dashboardEventEndDate').value = dashboardLocalDateIso(end);
             document.getElementById('dashboardEventDateMode').value = dashboardLocalDateIso(start) === dashboardLocalDateIso(end) ? 'single' : 'range';
@@ -61880,12 +62046,17 @@
         function renderDashboardEventForm() {
             const eventDate = escapeDashboardHtml(dashboardLocalDateIso(dashboardCalendarDate));
             const selectedClinicMeta = (typeof getSelectedClinicMetadata === 'function') ? getSelectedClinicMetadata() : null;
-            const locationValue = escapeDashboardHtml(selectedClinicMeta?.selectedClinicName || '');
             const scope = dashboardCalendarScope === 'office' ? 'office' : 'mine';
+            const defaultType = scope === 'office' ? 'meeting' : 'appointment';
             return `<div id="dashboardEventForm" class="rd-ops-event-form" hidden style="display:none;">
-                <input id="dashboardEventEditId" type="hidden"><input id="dashboardEventType" type="hidden" value="meeting" data-dashboard-event-type-category="general"><input id="dashboardEventScope" type="hidden" value="${scope}"><input id="dashboardEventDateMode" type="hidden" value="single">
+                <style>#dashboardEventForm{align-items:end}#dashboardEventForm .rd-ops-event-field{display:grid;gap:4px;min-width:0;font:700 12px Manrope,'Segoe UI',system-ui,sans-serif;color:#4A4E55}#dashboardEventForm>[aria-label="Event dates"]{grid-column:1}</style>
+                <input id="dashboardEventEditId" type="hidden"><input id="dashboardEventScope" type="hidden" value="${scope}"><input id="dashboardEventDateMode" type="hidden" value="single">
                 <span class="rd-ops-segment" role="group" aria-label="Event calendar"><button type="button" data-dashboard-event-scope="mine" class="${scope === 'mine' ? 'active' : ''}" onclick="window.setDashboardEventFormScope('mine')">Personal</button><button type="button" data-dashboard-event-scope="office" class="${scope === 'office' ? 'active' : ''}" onclick="window.setDashboardEventFormScope('office')">Office</button></span>
-                <input id="dashboardEventTitle" required placeholder="Event title" aria-label="Event title"><input id="dashboardEventDescription" placeholder="Description" aria-label="Description"><input id="dashboardEventLocation" placeholder="Location" aria-label="Event location" value="${locationValue}">
+                <input id="dashboardEventTitle" required placeholder="Event title" aria-label="Event title">
+                <label class="rd-ops-event-field">Type<select id="dashboardEventType" aria-label="Event type" data-dashboard-event-type-category="general" onchange="this.dataset.touched='1'">${dashboardEventFormTypeOptionsHtml(defaultType)}</select></label>
+                <input id="dashboardEventDescription" placeholder="Description" aria-label="Description">
+                <label class="rd-ops-event-field">Where<select id="dashboardEventPlace" aria-label="Where" onchange="window.syncDashboardEventPlace(true)">${dashboardEventPlaceOptionsHtml('')}</select></label>
+                <input id="dashboardEventLocation" placeholder="Address or place name" aria-label="Address or place" maxlength="255" style="display:none;"><input id="dashboardEventLink" type="url" inputmode="url" placeholder="Meeting link" aria-label="Meeting link" maxlength="500" style="display:none;">
                 ${dashboardEventPeoplePickerHtml()}
                 <label id="dashboardEventColumnField" style="display:${scope === 'office' ? 'grid' : 'none'};gap:4px;min-width:0;font-size:12px;">Calendar column<select id="dashboardEventColumn" aria-label="Calendar column">${dashboardCalendarColumnOptions()}</select></label>
                 <span class="rd-ops-segment" role="group" aria-label="Event dates"><button type="button" class="active" data-dashboard-event-date-mode="single" onclick="window.setDashboardEventDateMode('single')">Single date</button><button type="button" data-dashboard-event-date-mode="range" onclick="window.setDashboardEventDateMode('range')">Date range</button></span>
@@ -65532,6 +65703,8 @@
                 description: item.description || item.Description || '',
                 notes: item.notes || item.Notes || '',
                 location: item.location || item.Location || '',
+                meetingLink: item.meetingLink || item.MeetingLink || '',
+                roomId: item.roomId || item.RoomId || null,
                 priority: String(item.priority || item.Priority || 'medium').toLowerCase(),
                 status: String(item.status || item.Status || 'scheduled').toLowerCase(),
                 clinicId: item.clinicId || item.ClinicId || null,
@@ -65573,6 +65746,7 @@
                 allDay: event.allDay === true || (!event.dashboardScope && isCalendarEventAllDayOrRange(event)),
                 description: event.description || '',
                 location: event.location || '',
+                meetingLink: event.meetingLink || '',
                 priority: event.priority || 'medium',
                 status: event.status || 'scheduled',
                 dashboardScope: event.dashboardScope || event.DashboardScope || null,
