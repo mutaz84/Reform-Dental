@@ -4,6 +4,8 @@
    - Uploads go straight to Azure storage in pieces, with progress; big videos are fine
    - Previews: PDF, pictures, audio and video, text, and Word/PowerPoint/Excel in Microsoft's viewer
    - Record a meeting in the app (microphone)
+   - Calendar meetings: "Start notes" from the coming-up list or the calendar's Meeting notes button;
+     a Library meeting can go on the calendar; linked meetings take their time and place from the calendar
    Server: /api/library/... (see api/library/index.js). The AI search comes in the next part. */
 (function () {
     'use strict';
@@ -12,8 +14,11 @@
     var S = {
         loaded: false, missing: false, error: '', denied: false,
         folders: [], meetings: [], recent: [], access: { view: 'hidden' }, storage: { configured: false, maxFileBytes: 0 },
-        where: { type: 'recent' }, items: null, meeting: null, search: null, trash: null, openFolders: {}, query: '', seq: 0
+        where: { type: 'recent' }, items: null, meeting: null, search: null, trash: null, openFolders: {}, query: '', seq: 0,
+        calendarReady: false, upcoming: null
     };
+    // The browser's time zone: calendar times are UTC, Library meeting times are local.
+    var TZ = (function () { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { return ''; } })();
     var uploads = [];
     var recorder = null;
 
@@ -28,6 +33,7 @@
         return base.replace(/\/+$/, '');
     }
     function api(method, path, body) {
+        if (TZ) path += (path.indexOf('?') >= 0 ? '&' : '?') + 'tz=' + encodeURIComponent(TZ);
         return fetch(apiBase() + '/library/' + path, {
             method: method, cache: 'no-store',
             headers: body ? { 'Content-Type': 'application/json' } : undefined,
@@ -72,6 +78,15 @@
         return day + (/T00:00$/.test(v) ? '' : ', ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
     }
     function localNow() { var d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); }
+    function localToday() { return localNow().slice(0, 10); }
+    function fmtRange(start, end) {
+        var out = fmtMeeting(start);
+        if (end && start && end.slice(0, 10) === start.slice(0, 10) && !/T00:00$/.test(start)) {
+            var e = new Date(end);
+            if (!isNaN(e.getTime())) out += ' – ' + e.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        }
+        return out;
+    }
     function ext(name) { var m = String(name || '').toLowerCase().match(/\.([a-z0-9]{1,8})$/); return m ? m[1] : ''; }
     function iconFor(item) {
         if (item.kind === 'note') return ['fa-note-sticky', '#C99700'];
@@ -185,6 +200,12 @@
             '.rl-act{display:grid;grid-template-columns:20px minmax(0,1fr) 120px 130px 26px;gap:.4rem;align-items:center}',
             '.rl-act.done input[type=text]{text-decoration:line-through;opacity:.6}',
             '.rl-saved{font-size:.75rem;color:var(--text-secondary)}',
+            '.rl-fixed{padding:.5rem .65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary);font-size:.88rem;font-weight:500;min-height:1.2em}',
+            '.rl-calnote{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;font-size:.8rem;font-weight:600;color:#0F5E75;background:rgba(15,94,117,.07);border-radius:8px;padding:.35rem .6rem}',
+            '.rl-calnote span{flex:1;min-width:180px}',
+            '.rl-calnote .rl-btn{padding:.25rem .55rem;font-size:.78rem;color:inherit}',
+            '.rl-calnote.warn{color:#92400E;background:#FEF3C7}',
+            '.rl-up .rl-btn{padding:.35rem .65rem;font-size:.8rem}',
             // dialogs
             '.rl-back{position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:20050;display:flex;align-items:center;justify-content:center;padding:1rem}',
             '.rl-dialog{background:var(--card-bg,#fff);color:var(--text-primary);border-radius:14px;width:min(520px,96vw);max-height:92vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,.3);overflow:hidden}',
@@ -244,7 +265,9 @@
             if (seq !== S.seq) return;
             S.folders = d.folders || []; S.meetings = d.meetings || []; S.recent = d.recent || [];
             S.access = d.access || { view: 'readonly' }; S.storage = d.storage || {};
+            S.calendarReady = !!(d.calendar && d.calendar.ready);
             S.loaded = true; S.missing = false; S.denied = false; S.error = '';
+            if (S.where.type === 'meetings') loadUpcoming(S.where);
         }).catch(function (err) {
             if (seq !== S.seq) return;
             if (err.status === 503 && err.code === 'LIBRARY_MISSING') S.missing = true;
@@ -262,9 +285,18 @@
         } else if (where.type === 'meeting') {
             api('GET', 'meetings/' + where.id).then(function (d) { if (S.where === where) { S.meeting = d; render(); } })
                 .catch(function (err) { notify(err.message, 'error'); go({ type: 'meetings' }); });
+        } else if (where.type === 'meetings') {
+            loadUpcoming(where);
         } else if (where.type === 'trash') {
             api('GET', 'trash').then(function (d) { if (S.where === where) { S.trash = d; render(); } }).catch(function (err) { notify(err.message, 'error'); });
         }
+    }
+    // Calendar meetings in the next two weeks that don't have notes yet.
+    function loadUpcoming(where) {
+        if (!S.calendarReady || !canFull()) { S.upcoming = []; return; }
+        api('GET', 'calendar?from=' + localToday()).then(function (d) {
+            if (S.where === where) { S.upcoming = d.events || []; render(); }
+        }).catch(function () { S.upcoming = []; });
     }
     function refreshHere() {
         return load().then(function () { if (S.where.type !== 'recent' && S.where.type !== 'meetings' && S.where.type !== 'search') go(S.where); });
@@ -342,11 +374,21 @@
             var cards = S.meetings.map(function (m) {
                 var d = m.startsAt ? new Date(m.startsAt) : null;
                 return '<div class="rl-mcard" data-meeting="' + m.id + '" tabindex="0" role="button"><div class="rl-date">' + (d ? '<span>' + esc(d.toLocaleDateString(undefined, { month: 'short' })) + '</span><b>' + d.getDate() + '</b>' : '<b>–</b>') + '</div>' +
-                    '<div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(m.title) + (m.restricted ? ' <i class="fas fa-user-shield" title="Restricted" style="font-size:.75rem;color:#B45309"></i>' : '') + '</b>' +
+                    '<div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(m.title) + (m.restricted ? ' <i class="fas fa-user-shield" title="Restricted" style="font-size:.75rem;color:#B45309"></i>' : '') + (m.onCalendar ? ' <i class="far fa-calendar-check" title="On the calendar" style="font-size:.75rem;color:#0F5E75"></i>' : '') + '</b>' +
                     '<span class="rl-sub">' + esc(fmtMeeting(m.startsAt)) + (m.location ? ' · ' + esc(m.location) : '') + '</span></div>' +
                     '<div class="rl-sub" style="text-align:right">' + (m.recordings ? '<span class="rl-chip red"><i class="fas fa-microphone"></i>' + m.recordings + '</span> ' : '') + (m.items ? '<span class="rl-chip"><i class="fas fa-paperclip"></i>' + m.items + '</span>' : '') + '</div></div>';
             }).join('');
+            var up = (S.upcoming || []).map(function (e) {
+                var d = new Date(e.startsAt);
+                return '<div class="rl-mcard rl-up"><div class="rl-date">' + (!isNaN(d.getTime()) ? '<span>' + esc(d.toLocaleDateString(undefined, { month: 'short' })) + '</span><b>' + d.getDate() + '</b>' : '<b>–</b>') + '</div>' +
+                    '<div style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(e.title) + '</b>' +
+                    '<span class="rl-sub">' + esc(fmtRange(e.startsAt, e.endsAt)) + (e.location ? ' · ' + esc(e.location) : '') + '</span></div>' +
+                    '<div>' + btn('start-notes', '<i class="fas fa-pen"></i> Start notes', '', ' data-event="' + esc(e.eventId) + '"') + '</div></div>';
+            }).join('');
+            var upHtml = up ? '<div class="rl-sec" style="margin-left:0"><i class="far fa-calendar" style="margin-right:.4rem"></i>Coming up on the calendar</div><div class="rl-list" style="margin-bottom:1.1rem">' + up + '</div>' +
+                '<div class="rl-sec" style="margin-left:0"><i class="fas fa-book-open" style="margin-right:.4rem"></i>Meeting notes</div>' : '';
             return '<div class="rl-head"><h3>Meetings</h3>' + (canFull() ? btn('new-meeting', '<i class="fas fa-plus"></i> New meeting', 'primary') + (S.access.record && S.storage.configured ? btn('record-new', '<i class="fas fa-microphone"></i> Record a meeting', 'rec') : '') : '') + '</div>' +
+                upHtml +
                 (cards ? '<div class="rl-list">' + cards + '</div>' : '<div class="rl-empty"><i class="fas fa-people-group"></i>No meetings yet.' + (canFull() ? ' Add one to keep its agenda, notes, decisions, files and recording together.' : '') + '</div>');
         }
         if (w.type === 'folder') {
@@ -412,15 +454,23 @@
                 (ed ? '<button type="button" class="rl-icon" data-af-remove aria-label="Remove action item" data-rd-btn="skip"><i class="fas fa-xmark"></i></button>' : '<span></span>') + '</div>';
         }).join('');
         var ppl = people();
+        var cal = m.calendar;
+        var linked = !!(cal && !cal.missing);
+        var whenWhere = linked
+            ? '<div class="rl-f">When<div class="rl-fixed">' + esc(fmtRange(cal.startsAt || m.startsAt, cal.endsAt)) + '</div></div>' +
+              '<div class="rl-f">Where<div class="rl-fixed">' + esc(cal.location || m.location || '—') + '</div></div>'
+            : '<label class="rl-f">When<input type="datetime-local" class="rl-input" data-mf="startsAt" value="' + esc(m.startsAt || '') + '"' + dis + '></label>' +
+              '<label class="rl-f">Where<input class="rl-input" data-mf="location" value="' + esc(m.location) + '" maxlength="200" placeholder="Break room, Zoom…"' + dis + '></label>';
+        var calNote = linked
+            ? '<div class="rl-calnote"><i class="far fa-calendar-check"></i><span>From the calendar. To change the time or place, change it on the calendar.</span>' + (cal.visible ? btn('open-calendar', 'Open in calendar', 'ghost') : '') + '</div>'
+            : (cal && cal.missing ? '<div class="rl-calnote warn"><i class="far fa-calendar-xmark"></i><span>This meeting was taken off the calendar. The notes are still here.</span>' + (ed ? btn('add-calendar', 'Put it back on the calendar', 'ghost') : '') + '</div>' : '');
         return '<div class="rl-crumbs"><a data-go="' + esc(JSON.stringify({ type: 'meetings' })) + '">Meetings</a></div>' +
             '<div class="rl-head"><h3 style="flex:1">' + (ed ? '<input class="rl-input" id="rlMTitle" value="' + esc(m.title) + '" maxlength="200" aria-label="Meeting title" style="font-size:1.15rem!important;font-weight:700!important">' : esc(m.title)) + '</h3>' +
                 '<span class="rl-saved" id="rlMSaved"></span>' +
+                (!cal && m.calendarReady && ed ? btn('add-calendar', '<i class="far fa-calendar-plus"></i> Add to calendar') : '') +
                 (m.canDelete ? '<button type="button" class="rl-icon" data-rl="delete-meeting" title="Delete meeting" aria-label="Delete meeting" data-rd-btn="skip"><i class="fas fa-trash-can"></i></button>' : '') + '</div>' +
             '<div class="rl-meet"><div style="display:grid;gap:1rem;min-width:0">' +
-                '<div class="rl-card"><div class="rl-fields">' +
-                    '<label class="rl-f">When<input type="datetime-local" class="rl-input" data-mf="startsAt" value="' + esc(m.startsAt || '') + '"' + dis + '></label>' +
-                    '<label class="rl-f">Where<input class="rl-input" data-mf="location" value="' + esc(m.location) + '" maxlength="200" placeholder="Break room, Zoom…"' + dis + '></label>' +
-                '</div>' +
+                '<div class="rl-card"><div class="rl-fields">' + whenWhere + '</div>' + calNote +
                 '<div class="rl-f">Who attended<div class="rl-att">' + att + (ed ? '<input class="rl-input" id="rlAttendeeInput" list="rlPeople" placeholder="Type a name, then Enter" style="max-width:240px">' : '') + '</div></div>' +
                 (S.access.restricted && ed ? '<label class="rl-check"><input type="checkbox" class="rl-cb" data-mf="restricted"' + (m.restricted ? ' checked' : '') + '> Restricted — only people allowed to see restricted meetings</label>' : (m.restricted ? '<span class="rl-chip warn"><i class="fas fa-user-shield"></i>Restricted</span>' : '')) +
                 '</div>' +
@@ -915,6 +965,103 @@
         }).catch(function (err) { notify(err.message, 'error'); });
     }
 
+    // ---------------- the calendar ----------------
+    // Open (or start) the notes for a calendar event, from the coming-up list or the calendar itself.
+    function openNotesForEvent(eventId) {
+        return api('POST', 'calendar/' + encodeURIComponent(eventId)).then(function (r) {
+            if (!visible() && typeof root.switchContentView === 'function') root.switchContentView('library', null, { force: true });
+            go({ type: 'meeting', id: r.id });
+            if (r.created) notify('Notes started for this meeting. They’re saved in the Library.', 'success');
+            return r;
+        }).catch(function (err) {
+            notify(err.message, err.status === 403 || err.status === 503 ? 'warning' : 'error');
+        });
+    }
+    function refreshCalendar() {
+        try {
+            var p = typeof root.syncEventDatabaseFromApi === 'function' ? root.syncEventDatabaseFromApi({ silent: true }) : null;
+            return Promise.resolve(p).catch(function () {}).then(function () {
+                try { if (typeof root.refreshDashboardScheduleSurfaces === 'function') root.refreshDashboardScheduleSurfaces(); } catch (_) {}
+            });
+        } catch (_) { return Promise.resolve(); }
+    }
+    function safeCall(fn) { try { return fn(); } catch (_) { return null; } }
+    // Put a Library meeting on the office calendar (the same kind of event the dashboard makes), then link them.
+    function addToCalendar(m) {
+        flushMeeting();
+        var start = m.startsAt && !/T00:00$/.test(m.startsAt) ? m.startsAt : (function () { var d = new Date(); d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0, 0); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); })();
+        var names = (m.attendees || []).map(function (a) { return a.name; });
+        var d = dialog('Add “' + m.title + '” to the calendar',
+            '<div class="rl-fields"><label class="rl-f">When<input type="datetime-local" class="rl-input" id="rlCalStart" value="' + esc(start) + '"></label>' +
+            '<label class="rl-f">How long<select class="rl-input" id="rlCalLen">' + [[15, '15 minutes'], [30, '30 minutes'], [45, '45 minutes'], [60, '1 hour'], [90, '1½ hours'], [120, '2 hours'], [180, '3 hours']]
+                .map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === 60 ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label></div>' +
+            '<label class="rl-f">Where<input class="rl-input" id="rlCalLoc" maxlength="200" value="' + esc(m.location || '') + '" placeholder="Break room, Zoom…"></label>' +
+            '<p class="rl-muted" style="margin:0;line-height:1.45">' + (names.length ? 'It goes on the office calendar for: ' + esc(names.join(', ')) + '.' : 'It goes on the office calendar. Tip: add people under “Who attended” first so it shows on their calendars too.') +
+            ' After this, the meeting’s time and place come from the calendar.</p><div class="rl-err" id="rlCalErr"></div>',
+            btn('cancel', 'Cancel') + btn('save', '<i class="far fa-calendar-plus"></i> Add to calendar', 'primary'));
+        d.q('[data-rl="cancel"]').onclick = d.close;
+        var save = d.q('[data-rl="save"]');
+        save.onclick = function () {
+            var err = d.q('#rlCalErr');
+            var when = d.q('#rlCalStart').value;
+            var loc = d.q('#rlCalLoc').value.trim();
+            var begin = new Date(when);
+            if (!when || isNaN(begin.getTime())) { err.textContent = 'Choose when the meeting is.'; return; }
+            if (typeof root.createEventViaApi !== 'function') { err.textContent = 'The calendar isn’t available on this page.'; return; }
+            var end = new Date(begin.getTime() + Number(d.q('#rlCalLen').value || 60) * 60000);
+            var creator = safeCall(function () { return root.getDashboardCurrentCreator(); }) || {};
+            var clinic = safeCall(function () { return root.getSelectedClinicMetadata(); }) || {};
+            var cfg = safeCall(function () { return root.getCalendarEventTypeConfig('meeting'); }) || {};
+            var attendees = (m.attendees || []).map(function (a) { return { userId: a.id ? String(a.id) : null, displayName: a.name, email: null, status: 'invited' }; });
+            var record = {
+                id: 'library-meeting-' + m.id + '-' + Date.now(), title: m.title, description: String(m.agenda || '').slice(0, 2000),
+                start: begin.toISOString(), end: end.toISOString(), location: loc || clinic.selectedClinicName || '',
+                createdBy: creator.id || null, createdByName: creator.name || '', organizerUserId: null, organizerName: creator.name || '', organizerUsername: creator.username || '',
+                attendees: attendees, attendeesText: names.join(', '), requiresAttendance: attendees.length > 0,
+                clinicId: clinic.selectedClinicId || null, clinicName: clinic.selectedClinicName || '',
+                type: 'meeting', eventType: 'meeting', dateMode: cfg.dateMode || 'single_timed', scopeType: 'team', availabilityImpact: cfg.availabilityImpact || 'busy',
+                status: 'scheduled', priority: 'medium', eventCategory: cfg.category || 'general', dashboardScope: 'office',
+                calendarLayoutId: null, calendarColumnId: null, allDay: false, color: cfg.color || '#6366f1', backgroundColor: cfg.color || '#6366f1'
+            };
+            save.disabled = true; err.textContent = '';
+            Promise.resolve().then(function () { return root.createEventViaApi(record); }).then(function (eid) {
+                if (eid == null || !/^\d+$/.test(String(eid))) throw new Error('The calendar didn’t save the meeting. Please try again.');
+                var body = { eventId: Number(eid) };
+                if (when !== m.startsAt) body.startsAt = when;
+                if (loc !== (m.location || '')) body.location = loc;
+                return api('PUT', 'meetings/' + m.id, body);
+            }).then(function () {
+                d.close();
+                notify('“' + m.title + '” is on the calendar.', 'success');
+                refreshCalendar();
+                return load().then(function () { if (S.where.type === 'meeting' && S.where.id === m.id) go({ type: 'meeting', id: m.id }); });
+            }).catch(function (e) {
+                save.disabled = false;
+                err.textContent = e.status === 409 ? 'That calendar event already has its own notes in the Library.' : (e.message || 'Couldn’t add it to the calendar.');
+            });
+        };
+    }
+    // Show the meeting on the dashboard calendar, with its details open.
+    function openInCalendar(cal) {
+        if (!cal || !cal.startsAt) return;
+        var d = new Date(cal.startsAt);
+        var day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        if (typeof root.switchContentView === 'function') root.switchContentView('dashboard', null, { force: true });
+        refreshCalendar().then(function () {
+            /* global dashboardCalendarDate:writable */
+            try { dashboardCalendarDate = day; } catch (_) {}
+            var entry = safeCall(function () {
+                return root.getDashboardCalendarEntries(day).filter(function (e) { return String(e.id) === String(cal.eventId); })[0];
+            });
+            safeCall(function () {
+                if (entry && typeof root.setDashboardCalendarScope === 'function') root.setDashboardCalendarScope(entry.isOffice ? 'office' : 'mine');
+                else if (typeof root.refreshDashboardScheduleSurfaces === 'function') root.refreshDashboardScheduleSurfaces();
+            });
+            if (entry && typeof root.openDashboardItemDetails === 'function') safeCall(function () { root.openDashboardItemDetails(entry); });
+            else notify('The calendar is showing ' + day.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }) + '.', 'info');
+        });
+    }
+
     // ---------------- events ----------------
     var searchTimer = null;
     document.addEventListener('input', function (e) {
@@ -976,6 +1123,9 @@
                 return;
             }
             if (k === 'record-new') { recordNew(); return; }
+            if (k === 'start-notes') { b.disabled = true; openNotesForEvent(b.getAttribute('data-event')).then(function () { b.disabled = false; }); return; }
+            if (k === 'add-calendar' && S.meeting) { addToCalendar(S.meeting); return; }
+            if (k === 'open-calendar' && S.meeting) { flushMeeting(); openInCalendar(S.meeting.calendar); return; }
             if (k === 'record' && S.meeting) { flushMeeting(); startRecording(S.meeting); return; }
             if (k === 'delete-meeting' && S.meeting) {
                 var mm = S.meeting;
@@ -1025,6 +1175,12 @@
     root.rdLibrary = {
         open: function () { if (typeof root.switchContentView === 'function') root.switchContentView('library', null, { force: true }); },
         refresh: load,
+        // From the calendar's Meeting notes button.
+        openForEvent: openNotesForEvent,
+        canOpen: function () {
+            try { if (typeof root.hasPermission === 'function') return !!root.hasPermission('library', 'view', 'readonly'); } catch (_) {}
+            return true;
+        },
         _state: function () { return S; }
     };
 })();

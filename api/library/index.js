@@ -7,6 +7,7 @@ const { getRequestUserId } = require('../shared/tenant');
 const permissions = require('../shared/permissions');
 const { CORS_HEADERS } = require('../shared/auth');
 const blob = require('../shared/blob');
+const libCal = require('../shared/library-calendar');
 
 // The Library: folders, meetings, files, notes and meeting recordings for the office.
 // Files live in Azure Blob Storage; the browser uploads and opens them with short-lived links.
@@ -29,6 +30,12 @@ const blob = require('../shared/blob');
 //   GET    /api/library/trash                   what you can put back
 //   PUT    /api/library/trash                   { type, id } put it back
 //   DELETE /api/library/trash?type=&id=         delete for good;  ?all=1 empties the trash (managers)
+//   GET    /api/library/calendar?from=&tz=      upcoming calendar meetings that don't have notes yet
+//   POST   /api/library/calendar/{eventId}?tz=  open the notes for a calendar event (made the first time)
+//   PUT    /api/library/meetings/{id}           { eventId } links a meeting to a calendar event (null unlinks)
+//
+// Linked meetings take their time and place from the calendar (see shared/library-calendar.js).
+// Pass ?tz= (the browser's time zone) on overview and meeting reads so those stay in step.
 //
 // Permissions (Manage Permissions > Library):
 //   view        read only = browse and open; full = add files, notes and meetings, change your own
@@ -43,7 +50,7 @@ const MAX_TITLE = 300;
 const MAX_ITEMS = 200;
 const UPLOAD_MINUTES = 6 * 60;
 const BLOCK_SIZE = 8 * 1024 * 1024;
-const SECTIONS = ['overview', 'folder', 'folders', 'meetings', 'items', 'search', 'upload', 'file', 'trash'];
+const SECTIONS = ['overview', 'folder', 'folders', 'meetings', 'items', 'search', 'upload', 'file', 'trash', 'calendar'];
 const INLINE_TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
     mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', webm: null, mp4: 'video/mp4', mov: 'video/quicktime', txt: 'text/plain' };
 const NAME_SQL = (a) => `COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(${a}.FirstName, ' ', ${a}.LastName))), ''), ${a}.Username)`;
@@ -164,7 +171,7 @@ function shapeMeeting(row, a, counts) {
     return {
         id: row.Id, title: row.Title, startsAt: localIso(row.StartsAt), location: row.Location || '',
         attendees: parseJson(row.Attendees) || [], agenda: row.Agenda || '', notes: row.Notes || '', decisions: row.Decisions || '',
-        actionItems: parseJson(row.ActionItems) || [], restricted: !!row.Restricted,
+        actionItems: parseJson(row.ActionItems) || [], restricted: !!row.Restricted, eventId: row.EventId || null,
         createdBy: row.CreatedBy, createdByName: row.CreatedByName || '', createdAt: row.CreatedDate, modifiedAt: row.ModifiedDate, modifiedByName: row.ModifiedByName || '',
         deletedAt: row.IsDeleted ? row.DeletedAt : null,
         counts: counts || undefined,
@@ -187,7 +194,7 @@ const ITEM_SELECT = `SELECT i.Id, i.FolderId, i.MeetingId, i.Kind, i.Title, i.Bo
    FROM dbo.LibraryItems i
    LEFT JOIN dbo.Meetings m ON m.Id = i.MeetingId
    LEFT JOIN Users cu ON cu.Id = i.CreatedBy`;
-const MEETING_SELECT = `SELECT m.Id, m.Title, m.StartsAt, m.Location, m.Attendees, m.Agenda, m.Notes, m.Decisions, m.ActionItems, m.Restricted,
+const MEETING_SELECT = `SELECT m.Id, m.Title, m.StartsAt, m.Location, m.Attendees, m.Agenda, m.Notes, m.Decisions, m.ActionItems, m.Restricted,{EVENT}
         m.CreatedBy, m.CreatedDate, m.ModifiedDate, m.IsDeleted, m.DeletedAt, ${NAME_SQL('cu')} AS CreatedByName, ${NAME_SQL('mu')} AS ModifiedByName
    FROM dbo.Meetings m
    LEFT JOIN Users cu ON cu.Id = m.CreatedBy
@@ -206,7 +213,8 @@ async function loadItem(pool, a, id) {
     return (r.recordset && r.recordset[0]) || null;
 }
 async function loadMeeting(pool, a, id) {
-    const r = await a.scope.bind(pool.request().input('id', sql.Int, id)).query(`${MEETING_SELECT} WHERE m.Id = @id AND ${a.scope.where('m')}`);
+    const select = MEETING_SELECT.replace('{EVENT}', a.cal && a.cal.linkReady ? ' m.EventId,' : '');
+    const r = await a.scope.bind(pool.request().input('id', sql.Int, id)).query(`${select} WHERE m.Id = @id AND ${a.scope.where('m')}`);
     const row = (r.recordset && r.recordset[0]) || null;
     if (row && row.Restricted && !a.restricted) return null;
     return row;
@@ -229,6 +237,34 @@ async function placeFor(pool, a, fm, body) {
         return { folderId: null, meetingId };
     }
     return { folderId: null, meetingId: null };
+}
+
+// A linked meeting takes its time and place from the calendar. Returns the columns that changed.
+async function followCalendar(pool, a, m, ev) {
+    if (!ev || !a.tz) return null;
+    const startsAt = libCal.localFromUtc(ev.StartDateTime, a.tz);
+    const loc = cleanName(ev.Location) || null;
+    const change = {};
+    if (startsAt && startsAt !== localIso(m.StartsAt)) change.StartsAt = dt(startsAt);
+    if (loc && loc !== (m.Location || null)) change.Location = loc;
+    if (!Object.keys(change).length) return null;
+    const r = pool.request().input('id', sql.Int, m.Id);
+    const sets = [];
+    if (change.StartsAt) { sets.push('StartsAt = @starts'); r.input('starts', sql.DateTime2, change.StartsAt); }
+    if (change.Location) { sets.push('Location = @loc'); r.input('loc', sql.NVarChar(MAX_NAME), change.Location); }
+    await r.query(`UPDATE dbo.Meetings SET ${sets.join(', ')} WHERE Id = @id`);
+    Object.assign(m, change);
+    return change;
+}
+function calendarInfo(a, m, ev) {
+    if (!m.EventId) return null;
+    if (!ev) return { eventId: m.EventId, missing: true };
+    return {
+        eventId: m.EventId, missing: false, visible: ev.Visible, title: ev.Visible ? (ev.Title || '') : '',
+        startsAt: a.tz ? libCal.localFromUtc(ev.StartDateTime, a.tz) : localIso(m.StartsAt),
+        endsAt: a.tz ? libCal.localFromUtc(ev.EndDateTime, a.tz) : null,
+        location: ev.Location || ''
+    };
 }
 
 async function deleteBlobs(names, log) {
@@ -260,6 +296,9 @@ module.exports = async function (context, req) {
         const a = await access(pool, req);
         if (!a.me) { reply(401, { error: 'Please sign in again.' }); return; }
         if (a.view === 'hidden') { reply(403, { error: "You don't have access to the Library. Ask an admin to turn it on in Manage Permissions.", code: 'PERMISSION_DENIED', permission: 'library.view' }); return; }
+        a.cal = await libCal.info(pool);
+        a.tz = libCal.zoneOf(q.tz);
+        const needLink = () => { if (!a.cal.ready) throw new Problem('To connect the Library to the calendar, run database/library-migration.sql again.', 503, 'LINK_MISSING'); };
         const needFull = () => { if (a.view !== 'full') throw new Problem("You can look at the Library but not add or change things. Ask an admin if you need to.", 403, 'PERMISSION_DENIED'); };
         const id = rawId && /^\d+$/.test(rawId) ? Number(rawId) : null;
         const folders = await loadFolders(pool, a, section === 'trash');
@@ -270,21 +309,31 @@ module.exports = async function (context, req) {
             const counts = await a.scope.bind(pool.request()).query(`SELECT i.FolderId, COUNT(*) AS N FROM dbo.LibraryItems i
                 WHERE i.IsDeleted = 0 AND i.Status = 'ready' AND i.FolderId IS NOT NULL AND ${a.scope.where('i')} GROUP BY i.FolderId`);
             const countMap = new Map((counts.recordset || []).map((r) => [r.FolderId, r.N]));
-            const meetings = await a.scope.bind(pool.request()).query(`SELECT TOP 500 m.Id, m.Title, m.StartsAt, m.Location, m.Restricted, m.CreatedBy, m.CreatedDate,
+            const linkCols = a.cal.ready ? `, m.EventId, ev.Id AS EvId, ev.StartDateTime AS EvStart, ${a.cal.location ? 'ev.Location' : 'CAST(NULL AS NVARCHAR(255))'} AS EvLoc`
+                : (a.cal.linkReady ? ', m.EventId' : '');
+            const meetings = await a.scope.bind(pool.request()).query(`SELECT TOP 500 m.Id, m.Title, m.StartsAt, m.Location, m.Restricted, m.CreatedBy, m.CreatedDate${linkCols},
                     (SELECT COUNT(*) FROM dbo.LibraryItems i WHERE i.MeetingId = m.Id AND i.IsDeleted = 0 AND i.Status = 'ready') AS Items,
                     (SELECT COUNT(*) FROM dbo.LibraryItems i WHERE i.MeetingId = m.Id AND i.IsDeleted = 0 AND i.Status = 'ready' AND (i.Kind = 'recording' OR i.ContentType LIKE 'audio/%' OR i.ContentType LIKE 'video/%')) AS Recordings
-                  FROM dbo.Meetings m WHERE m.IsDeleted = 0 AND ${a.scope.where('m')}
+                  FROM dbo.Meetings m${a.cal.ready ? ' LEFT JOIN dbo.Events ev ON ev.Id = m.EventId' : ''} WHERE m.IsDeleted = 0 AND ${a.scope.where('m')}
                  ORDER BY CASE WHEN m.StartsAt IS NULL THEN 1 ELSE 0 END, m.StartsAt DESC, m.Id DESC`);
+            const meetingRows = meetings.recordset || [];
+            let moved = false;
+            for (const m of meetingRows) {
+                if (m.EvId && await followCalendar(pool, a, m, { StartDateTime: m.EvStart, Location: m.EvLoc })) moved = true;
+            }
+            if (moved) meetingRows.sort((x, y) => (x.StartsAt ? 0 : 1) - (y.StartsAt ? 0 : 1) || (y.StartsAt || 0) - (x.StartsAt || 0) || y.Id - x.Id);
             const recent = await a.scope.bind(pool.request()).query(`${ITEM_SELECT} WHERE i.IsDeleted = 0 AND ${a.scope.where('i')} ORDER BY i.CreatedDate DESC, i.Id DESC
                 OFFSET 0 ROWS FETCH NEXT 60 ROWS ONLY`);
             reply(200, {
                 folders: fm.all().filter((f) => f.visible).map((f) => shapeFolder(f, a, countMap)).sort((x, y) => x.name.localeCompare(y.name)),
-                meetings: (meetings.recordset || []).filter((m) => !m.Restricted || a.restricted).map((m) => ({
-                    id: m.Id, title: m.Title, startsAt: localIso(m.StartsAt), location: m.Location || '', restricted: !!m.Restricted, items: m.Items, recordings: m.Recordings
+                meetings: meetingRows.filter((m) => !m.Restricted || a.restricted).map((m) => ({
+                    id: m.Id, title: m.Title, startsAt: localIso(m.StartsAt), location: m.Location || '', restricted: !!m.Restricted, items: m.Items, recordings: m.Recordings,
+                    eventId: m.EventId || null, onCalendar: !!m.EvId
                 })),
                 recent: (recent.recordset || []).filter((r) => r.Status === 'ready' && itemVisible(r, a, fm)).slice(0, 20).map((r) => shapeItem(r, a, fm)),
                 access: { view: a.view, record: a.record, restricted: a.restricted, manage: a.manage, me: a.me },
-                storage: { configured: blob.configured(), maxFileBytes: MAX_FILE }
+                storage: { configured: blob.configured(), maxFileBytes: MAX_FILE },
+                calendar: { ready: a.cal.ready }
             });
             return;
         }
@@ -412,8 +461,14 @@ module.exports = async function (context, req) {
             if (method === 'GET' && id) {
                 const m = await loadMeeting(pool, a, id);
                 if (!m || m.IsDeleted) { reply(404, { error: 'That meeting wasn’t found.' }); return; }
+                const ev = a.cal.ready && m.EventId ? await libCal.loadEvent(pool, a.cal, a.me, m.EventId) : null;
+                if (ev) await followCalendar(pool, a, m, ev);
                 const items = await a.scope.bind(pool.request().input('mid', sql.Int, id)).query(`${ITEM_SELECT} WHERE i.MeetingId = @mid AND i.IsDeleted = 0 AND ${a.scope.where('i')} ORDER BY i.CreatedDate`);
-                reply(200, Object.assign(shapeMeeting(m, a), { items: (items.recordset || []).filter((row) => itemVisible(row, a, fm)).map((row) => shapeItem(row, a, fm)) }));
+                reply(200, Object.assign(shapeMeeting(m, a), {
+                    items: (items.recordset || []).filter((row) => itemVisible(row, a, fm)).map((row) => shapeItem(row, a, fm)),
+                    calendar: a.cal.ready ? calendarInfo(a, m, ev) : null,
+                    calendarReady: a.cal.ready
+                }));
                 return;
             }
             if (method === 'POST' && !id) {
@@ -436,7 +491,23 @@ module.exports = async function (context, req) {
                 needFull();
                 const r = pool.request().input('id', sql.Int, id).input('me', sql.Int, a.me);
                 const sets = fields(r, body);
-                if (sets.length) await r.query(`UPDATE dbo.Meetings SET ${sets.join(', ')}, ModifiedDate = SYSUTCDATETIME(), ModifiedBy = @me WHERE Id = @id`);
+                if (has(body, 'eventId')) {
+                    needLink();
+                    const eid = toId(body.eventId);
+                    if (eid) {
+                        const ev = await libCal.loadEvent(pool, a.cal, a.me, eid);
+                        if (!ev || !ev.Visible) throw new Problem('That calendar event wasn’t found on your calendar.', 404);
+                        const other = await a.scope.bind(pool.request().input('eid', sql.Int, eid).input('id', sql.Int, id)).query(
+                            `SELECT TOP 1 m.Id FROM dbo.Meetings m WHERE m.EventId = @eid AND m.Id <> @id AND m.IsDeleted = 0 AND ${a.scope.where('m')}`);
+                        const taken = other.recordset && other.recordset[0];
+                        if (taken) { reply(409, { error: 'That calendar event already has its own notes in the Library.', code: 'ALREADY_LINKED', meetingId: taken.Id }); return; }
+                    }
+                    sets.push('EventId = @eid'); r.input('eid', sql.Int, eid);
+                }
+                if (sets.length) {
+                    try { await r.query(`UPDATE dbo.Meetings SET ${sets.join(', ')}, ModifiedDate = SYSUTCDATETIME(), ModifiedBy = @me WHERE Id = @id`); }
+                    catch (e) { if (libCal.isDuplicate(e)) throw new Problem('That calendar event already has its own notes in the Library.', 409, 'ALREADY_LINKED'); throw e; }
+                }
                 const fresh = await loadMeeting(pool, a, id);
                 reply(200, fresh ? shapeMeeting(fresh, a) : { id, gone: true });
                 return;
@@ -566,6 +637,52 @@ module.exports = async function (context, req) {
             return;
         }
 
+        // ---------------- the calendar ----------------
+        if (section === 'calendar') {
+            needLink();
+            if (method === 'GET' && !rawId) {
+                const from = String(q.from || '');
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !a.tz) throw new Problem('Send today’s date (from=YYYY-MM-DD) and the time zone (tz).');
+                const events = a.view === 'full' ? await libCal.upcoming(pool, a.cal, a.me, a.scope, { from, tz: a.tz }) : [];
+                reply(200, { events });
+                return;
+            }
+            if (method === 'POST' && id) {
+                const ev = await libCal.loadEvent(pool, a.cal, a.me, id);
+                if (!ev || !ev.Visible) throw new Problem('That calendar event wasn’t found on your calendar.', 404);
+                const findNotes = async () => {
+                    const r = await a.scope.bind(pool.request().input('eid', sql.Int, id)).query(
+                        `SELECT TOP 1 m.Id, m.Restricted FROM dbo.Meetings m WHERE m.EventId = @eid AND m.IsDeleted = 0 AND ${a.scope.where('m')} ORDER BY m.Id`);
+                    return (r.recordset && r.recordset[0]) || null;
+                };
+                const opened = (row) => {
+                    if (row.Restricted && !a.restricted) throw new Problem('The notes for this meeting are restricted. Ask a manager if you need them.', 403, 'RESTRICTED');
+                    reply(200, { id: row.Id, created: false });
+                };
+                const found = await findNotes();
+                if (found) { opened(found); return; }
+                needFull();
+                const people = await libCal.eventPeople(pool, a.cal, id);
+                const sub = a.scope.insertValue();
+                const startsAt = a.tz ? libCal.localFromUtc(ev.StartDateTime, a.tz) : localIso(ev.StartDateTime);
+                try {
+                    const ins = await pool.request().input('sub', sql.Int, sub == null ? null : sub).input('title', sql.NVarChar(MAX_NAME), cleanName(ev.Title) || 'Meeting')
+                        .input('starts', sql.DateTime2, startsAt ? dt(startsAt) : null).input('loc', sql.NVarChar(MAX_NAME), cleanName(ev.Location) || null)
+                        .input('att', sql.NVarChar(sql.MAX), people.length ? JSON.stringify(people) : null).input('eid', sql.Int, id).input('me', sql.Int, a.me)
+                        .query(`INSERT INTO dbo.Meetings (SubscriptionId, Title, StartsAt, Location, Attendees, EventId, CreatedBy, ModifiedBy) OUTPUT INSERTED.Id
+                                VALUES (@sub, @title, @starts, @loc, @att, @eid, @me, @me)`);
+                    reply(201, { id: ins.recordset[0].Id, created: true });
+                } catch (e) {
+                    // Someone else opened the notes at the same moment: use theirs.
+                    if (!libCal.isDuplicate(e)) throw e;
+                    const again = await findNotes();
+                    if (!again) throw e;
+                    opened(again);
+                }
+                return;
+            }
+        }
+
         // ---------------- trash ----------------
         if (section === 'trash') {
             const mineOrManage = (createdBy, deletedBy) => a.manage || createdBy === a.me || deletedBy === a.me;
@@ -612,6 +729,12 @@ module.exports = async function (context, req) {
                     if (folderGone || meetingGone) extra = ', FolderId = NULL, MeetingId = NULL';
                 }
                 if (type === 'folder' && row.ParentId && fm.get(row.ParentId).deleted) extra = ', ParentId = NULL';
+                if (type === 'meeting' && a.cal.linkReady) {
+                    // If that calendar event got new notes meanwhile, this one comes back without the link.
+                    await pool.request().input('id', sql.Int, tid).query(`UPDATE t SET EventId = NULL FROM dbo.Meetings t WHERE t.Id = @id AND t.EventId IS NOT NULL
+                        AND EXISTS (SELECT 1 FROM dbo.Meetings m WHERE m.EventId = t.EventId AND m.Id <> t.Id AND m.IsDeleted = 0
+                            AND (m.SubscriptionId = t.SubscriptionId OR (m.SubscriptionId IS NULL AND t.SubscriptionId IS NULL)))`);
+                }
                 await r.query(`UPDATE dbo.${table} SET IsDeleted = 0, DeletedAt = NULL, DeletedBy = NULL${extra} WHERE Id = @id`);
                 reply(200, { ok: true, movedToTop: !!extra });
                 return;
