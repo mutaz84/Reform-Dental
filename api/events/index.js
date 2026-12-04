@@ -20,6 +20,18 @@ function normalizeNullableString(value) {
     return str || null;
 }
 
+// Online meeting links (Zoom, Teams, Meet...): plain http(s) web addresses only.
+function normalizeMeetingLink(value) {
+    const text = normalizeNullableString(value);
+    if (!text || text.length > 500 || !/^https?:\/\/[^\s<>"'`]+$/i.test(text)) return null;
+    try {
+        const url = new URL(text);
+        return (url.protocol === 'https:' || url.protocol === 'http:') && url.hostname ? url.toString() : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 function toNullableInt(value) {
     const parsed = Number.parseInt(value, 10);
     return Number.isInteger(parsed) ? parsed : null;
@@ -59,7 +71,7 @@ function normalizeDashboardScope(value) {
 }
 
 async function ensureEventDashboardScopeColumn(pool, eventColumns) {
-    if (hasColumn(eventColumns, 'DashboardScope') && hasColumn(eventColumns, 'CalendarLayoutId') && hasColumn(eventColumns, 'CalendarColumnId')) return eventColumns;
+    if (hasColumn(eventColumns, 'DashboardScope') && hasColumn(eventColumns, 'CalendarLayoutId') && hasColumn(eventColumns, 'CalendarColumnId') && hasColumn(eventColumns, 'MeetingLink')) return eventColumns;
     await pool.request().query(`
         IF COL_LENGTH('Events', 'DashboardScope') IS NULL
         BEGIN
@@ -69,6 +81,8 @@ async function ensureEventDashboardScopeColumn(pool, eventColumns) {
             ALTER TABLE Events ADD CalendarLayoutId NVARCHAR(80) NULL
         IF COL_LENGTH('Events', 'CalendarColumnId') IS NULL
             ALTER TABLE Events ADD CalendarColumnId NVARCHAR(80) NULL
+        IF COL_LENGTH('Events', 'MeetingLink') IS NULL
+            ALTER TABLE Events ADD MeetingLink NVARCHAR(500) NULL
     `);
     return await getTableColumns(pool, 'Events');
 }
@@ -326,6 +340,7 @@ function mapEventRow(row, attendees = []) {
         office: clinicName,
         roomId: row.RoomId || null,
         location: row.Location || null,
+        meetingLink: row.MeetingLink || null,
         color: row.Color || null,
         priority: row.Priority || 'medium',
         status: row.Status || 'scheduled',
@@ -543,6 +558,9 @@ module.exports = async function (context, req) {
             if (hasLocation) {
                 insertDefs.push({ column: 'Location', param: 'location', type: sql.NVarChar(255), value: normalizeNullableString(body.location) });
             }
+            if (hasColumn(eventColumns, 'MeetingLink')) {
+                insertDefs.push({ column: 'MeetingLink', param: 'meetingLink', type: sql.NVarChar(500), value: normalizeMeetingLink(body.meetingLink) });
+            }
             if (hasOrganizerUserId) {
                 insertDefs.push({ column: 'OrganizerUserId', param: 'organizerUserId', type: sql.Int, value: organizerUserId });
             }
@@ -624,6 +642,10 @@ module.exports = async function (context, req) {
             if (hasLocation) {
                 updateDefs.push({ column: 'Location', param: 'location', type: sql.NVarChar(255), value: normalizeNullableString(body.location) });
             }
+            // Older screens don't send a link; only change it when one is sent (empty clears it).
+            if (hasColumn(eventColumns, 'MeetingLink') && Object.prototype.hasOwnProperty.call(body, 'meetingLink')) {
+                updateDefs.push({ column: 'MeetingLink', param: 'meetingLink', type: sql.NVarChar(500), value: normalizeMeetingLink(body.meetingLink) });
+            }
             if (hasOrganizerUserId) {
                 updateDefs.push({ column: 'OrganizerUserId', param: 'organizerUserId', type: sql.Int, value: organizerUserId });
             }
@@ -701,3 +723,4 @@ module.exports = async function (context, req) {
 };
 
 module.exports = require('../shared/auth').withAuth(module.exports);
+module.exports._normalizeMeetingLink = normalizeMeetingLink;

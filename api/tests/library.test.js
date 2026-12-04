@@ -148,9 +148,9 @@ function runQuery(s, text, inputs) {
 
     // --- the calendar ---
     if (q.includes("COL_LENGTH('dbo.Meetings', 'EventId') AS Link")) {
-        return rs([{ Link: calReady ? 4 : null, Ev: 1, Clinic: 4, Scope: 40, Organizer: 4, Loc: 510, EvType: 100, Att: 1 }]);
+        return rs([{ Link: calReady ? 4 : null, Ev: 1, Clinic: 4, Scope: 40, Organizer: 4, Loc: 510, EvType: 100, Link2: 1000, Att: 1 }]);
     }
-    if (/^SELECT e\.Id, e\.Title, e\.StartDateTime, e\.EndDateTime, e\.Location, e\.EventType, CASE WHEN .* END AS Visible FROM dbo\.Events e WHERE e\.Id = @eid$/.test(q)) {
+    if (/^SELECT e\.Id, e\.Title, e\.StartDateTime, e\.EndDateTime, e\.Location, e\.EventType, e\.MeetingLink, CASE WHEN .* END AS Visible FROM dbo\.Events e WHERE e\.Id = @eid$/.test(q)) {
         return rs(s.events.filter((e) => e.Id === inputs.eid).map((e) => ({ ...e, Visible: eventVisible(e, inputs._tenantUserId) ? 1 : 0 })));
     }
     if (/^SELECT TOP 80 e\.Id, e\.Title, e\.StartDateTime/.test(q)) {
@@ -618,7 +618,7 @@ const TZ = 'America/Chicago';
 const utc = (s) => new Date(s + 'Z');
 function calendar() {
     store.events.push(
-        { Id: 501, Title: 'QA-TEST Staff meeting', StartDateTime: utc('2026-12-10T15:00:00'), EndDateTime: utc('2026-12-10T16:00:00'), Location: 'Break room', EventType: 'meeting', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null },
+        { Id: 501, Title: 'QA-TEST Staff meeting', StartDateTime: utc('2026-12-10T15:00:00'), EndDateTime: utc('2026-12-10T16:00:00'), Location: 'Break room', MeetingLink: 'https://zoom.us/j/555', EventType: 'meeting', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null },
         { Id: 502, Title: 'QA-TEST 1:1', StartDateTime: utc('2026-12-08T17:00:00'), EndDateTime: utc('2026-12-08T17:30:00'), Location: null, EventType: 'meeting', ClinicId: 7, DashboardScope: 'mine', OrganizerUserId: 15 },
         { Id: 503, Title: 'QA-TEST Time off', StartDateTime: utc('2026-12-09T06:00:00'), EndDateTime: utc('2026-12-10T06:00:00'), Location: null, EventType: 'pto', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null },
         { Id: 504, Title: 'QA-TEST Other office meeting', StartDateTime: utc('2026-12-09T15:00:00'), EndDateTime: utc('2026-12-09T16:00:00'), Location: null, EventType: 'meeting', ClinicId: 9, DashboardScope: 'office', OrganizerUserId: null },
@@ -663,7 +663,7 @@ test('calendar: coming-up meetings, and opening their notes', async () => {
     assert.equal(m.location, 'Break room');
     assert.deepEqual(m.attendees, [{ id: 14, name: 'QA-TEST Staff' }, { id: null, name: 'Dr. QA-TEST Visitor' }]);
     assert.equal(m.eventId, 501);
-    assert.deepEqual(m.calendar, { eventId: 501, missing: false, visible: true, title: 'QA-TEST Staff meeting', startsAt: '2026-12-10T09:00', endsAt: '2026-12-10T10:00', location: 'Break room' });
+    assert.deepEqual(m.calendar, { eventId: 501, missing: false, visible: true, title: 'QA-TEST Staff meeting', startsAt: '2026-12-10T09:00', endsAt: '2026-12-10T10:00', location: 'Break room', link: 'https://zoom.us/j/555' });
 
     const again = await ok(call(PEOPLE.owner, 'calendar', { method: 'POST', id: 501, query: { tz: TZ } }));
     assert.deepEqual(again, { id: first.id, created: false }, 'everyone opens the same notes');

@@ -34,7 +34,8 @@ async function info(pool) {
     const r = await pool.request().query(`SELECT COL_LENGTH('dbo.Meetings', 'EventId') AS Link, OBJECT_ID('dbo.Events', 'U') AS Ev,
             COL_LENGTH('dbo.Events', 'ClinicId') AS Clinic, COL_LENGTH('dbo.Events', 'DashboardScope') AS Scope,
             COL_LENGTH('dbo.Events', 'OrganizerUserId') AS Organizer, COL_LENGTH('dbo.Events', 'Location') AS Loc,
-            COL_LENGTH('dbo.Events', 'EventType') AS EvType, OBJECT_ID('dbo.EventAttendees', 'U') AS Att`);
+            COL_LENGTH('dbo.Events', 'EventType') AS EvType, COL_LENGTH('dbo.Events', 'MeetingLink') AS Link2,
+            OBJECT_ID('dbo.EventAttendees', 'U') AS Att`);
     const x = (r.recordset && r.recordset[0]) || {};
     const events = x.Ev != null;
     return {
@@ -46,6 +47,7 @@ async function info(pool) {
         organizer: events && x.Organizer != null,
         location: events && x.Loc != null,
         type: events && x.EvType != null,
+        meetingLink: events && x.Link2 != null,
         attendees: events && x.Att != null
     };
 }
@@ -67,7 +69,8 @@ function visibleSql(cal, a = 'e') {
 function eventColumns(cal, a = 'e') {
     return [`${a}.Id`, `${a}.Title`, `${a}.StartDateTime`, `${a}.EndDateTime`,
         cal.location ? `${a}.Location` : 'CAST(NULL AS NVARCHAR(255)) AS Location',
-        cal.type ? `${a}.EventType` : 'CAST(NULL AS NVARCHAR(50)) AS EventType'].join(', ');
+        cal.type ? `${a}.EventType` : 'CAST(NULL AS NVARCHAR(50)) AS EventType',
+        cal.meetingLink ? `${a}.MeetingLink` : 'CAST(NULL AS NVARCHAR(500)) AS MeetingLink'].join(', ');
 }
 
 // One calendar event, with whether this person can see it. null when it no longer exists.
@@ -107,7 +110,7 @@ async function upcoming(pool, cal, me, scope, { from, tz, days = 14 }) {
     const last = new Date(start.getTime() + days * 24 * 3600 * 1000).toISOString().slice(0, 10);
     return (r.recordset || []).map((e) => {
         const startsAt = localFromUtc(e.StartDateTime, tz);
-        return { eventId: e.Id, title: e.Title || 'Meeting', startsAt, endsAt: localFromUtc(e.EndDateTime, tz), location: e.Location || '', type: e.EventType || '' };
+        return { eventId: e.Id, title: e.Title || 'Meeting', startsAt, endsAt: localFromUtc(e.EndDateTime, tz), location: e.Location || '', type: e.EventType || '', link: e.MeetingLink || '' };
     }).filter((e) => e.startsAt && e.startsAt.slice(0, 10) >= from && e.startsAt.slice(0, 10) < last).slice(0, 25);
 }
 
