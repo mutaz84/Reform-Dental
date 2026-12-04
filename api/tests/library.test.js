@@ -33,8 +33,12 @@ const SUBSCRIPTIONS = {
     4: { Id: 4, OwnerUserId: 20, Status: 'active', TrialEndsAt: null }
 };
 
-let store;           // { folders, meetings, items }
+let store;           // { folders, meetings, items, events, eventPeople }
 let ready;
+let calReady;        // the link column from part 2 of library-migration.sql
+let hideNotesOnce;   // pretend someone else's notes arrive between the look-up and the insert
+// Calendar offices (clinics) each person belongs to.
+const USER_CLINICS = { 13: [7], 14: [7], 15: [7], 16: [7], 20: [9] };
 let nextId;
 let userPermissions;
 let blobs;           // blob name -> size
@@ -43,7 +47,9 @@ let blobCalls;
 function reset() {
     nextId = 1;
     ready = true;
-    store = { folders: [], meetings: [], items: [] };
+    calReady = true;
+    hideNotesOnce = false;
+    store = { folders: [], meetings: [], items: [], events: [], eventPeople: [] };
     userPermissions = {};
     blobs = new Map();
     blobCalls = [];
@@ -118,8 +124,54 @@ function withMeeting(r, s) {
     return { ...r, MeetingTitle: m ? m.Title : null, MeetingRestricted: m ? m.Restricted : null, MeetingDeleted: m ? m.IsDeleted : null, CreatedByName: nameOf(r.CreatedBy) };
 }
 
+// Calendar events someone can see: their offices, and private ('mine') events only for whoever made them.
+function eventVisible(e, uid) {
+    const p = person(uid);
+    if (p && p.Username === 'admin') return true;
+    if (!(USER_CLINICS[uid] || []).includes(e.ClinicId)) return false;
+    const scope = e.DashboardScope || (e.OrganizerUserId == null ? 'office' : 'mine');
+    return scope === 'office' || e.OrganizerUserId === uid;
+}
+const isMeetingType = (e) => /meeting/i.test(e.EventType || '') || ['training', 'huddle'].includes(String(e.EventType || '').toLowerCase());
+// The one-notes-per-event index (UX_Meetings_Event).
+function checkEventIndex(s, m) {
+    if (m.EventId == null || m.IsDeleted) return;
+    if (s.meetings.some((x) => x !== m && x.EventId === m.EventId && !x.IsDeleted && (x.SubscriptionId ?? null) === (m.SubscriptionId ?? null))) {
+        const err = new Error('Cannot insert duplicate key row in object dbo.Meetings with unique index UX_Meetings_Event.');
+        err.number = 2601;
+        throw err;
+    }
+}
+
 function runQuery(s, text, inputs) {
     const q = String(text).replace(/\s+/g, ' ').trim();
+
+    // --- the calendar ---
+    if (q.includes("COL_LENGTH('dbo.Meetings', 'EventId') AS Link")) {
+        return rs([{ Link: calReady ? 4 : null, Ev: 1, Clinic: 4, Scope: 40, Organizer: 4, Loc: 510, EvType: 100, Att: 1 }]);
+    }
+    if (/^SELECT e\.Id, e\.Title, e\.StartDateTime, e\.EndDateTime, e\.Location, e\.EventType, CASE WHEN .* END AS Visible FROM dbo\.Events e WHERE e\.Id = @eid$/.test(q)) {
+        return rs(s.events.filter((e) => e.Id === inputs.eid).map((e) => ({ ...e, Visible: eventVisible(e, inputs._tenantUserId) ? 1 : 0 })));
+    }
+    if (/^SELECT TOP 80 e\.Id, e\.Title, e\.StartDateTime/.test(q)) {
+        assert.ok(q.includes("LIKE '%meeting%'"), 'only meeting-like events');
+        const sc = inScope(q, inputs);
+        return rs(s.events.filter((e) => e.StartDateTime >= inputs.lo && e.StartDateTime < inputs.hi && isMeetingType(e) && eventVisible(e, inputs._tenantUserId)
+            && !s.meetings.some((m) => m.EventId === e.Id && !m.IsDeleted && sc(m))).sort((x, y) => x.StartDateTime - y.StartDateTime).map((e) => ({ ...e })));
+    }
+    if (/^SELECT TOP 100 ea\.UserId, .* FROM EventAttendees ea LEFT JOIN Users u ON u\.Id = ea\.UserId WHERE ea\.EventId = @eid ORDER BY ea\.Id$/.test(q)) {
+        return rs(s.eventPeople.filter((p) => p.EventId === inputs.eid).map((p) => ({ UserId: p.UserId, Name: p.DisplayName || nameOf(p.UserId) })));
+    }
+    if (/^SELECT TOP 1 m\.Id(, m\.Restricted)? FROM dbo\.Meetings m WHERE m\.EventId = @eid (AND m\.Id <> @id )?AND m\.IsDeleted = 0 AND/.test(q)) {
+        if (hideNotesOnce) { hideNotesOnce = false; return rs([]); }
+        return rs(s.meetings.filter((m) => m.EventId === inputs.eid && !m.IsDeleted && (!q.includes('m.Id <> @id') || m.Id !== inputs.id) && inScope(q, inputs)(m))
+            .sort((x, y) => x.Id - y.Id).slice(0, 1).map((m) => ({ Id: m.Id, Restricted: m.Restricted })));
+    }
+    if (/^UPDATE t SET EventId = NULL FROM dbo\.Meetings t WHERE t\.Id = @id AND t\.EventId IS NOT NULL AND EXISTS/.test(q)) {
+        const t = s.meetings.find((m) => m.Id === inputs.id);
+        if (t && t.EventId != null && s.meetings.some((m) => m.EventId === t.EventId && m.Id !== t.Id && !m.IsDeleted && (m.SubscriptionId ?? null) === (t.SubscriptionId ?? null))) { t.EventId = null; return rs([], [1]); }
+        return rs([], [0]);
+    }
 
     // --- shared plumbing (sign-in, office, permissions) ---
     if (q.includes("OBJECT_ID('dbo.LibraryItems', 'U')")) return rs([{ Ready: ready ? 1 : 0 }]);
@@ -157,13 +209,22 @@ function runQuery(s, text, inputs) {
 
     // --- meetings ---
     if (/^SELECT TOP 500 m\.Id, m\.Title/.test(q)) {
+        const joined = q.includes('LEFT JOIN dbo.Events ev ON ev.Id = m.EventId');
         return rs(s.meetings.filter((m) => !m.IsDeleted && inScope(q, inputs)(m)).map((m) => {
             const items = s.items.filter((i) => i.MeetingId === m.Id && !i.IsDeleted && i.Status === 'ready');
-            return { ...m, Items: items.length, Recordings: items.filter((i) => i.Kind === 'recording' || /^(audio|video)\//.test(i.ContentType || '')).length };
+            const ev = joined && m.EventId ? s.events.find((e) => e.Id === m.EventId) : null;
+            const row = { ...m, Items: items.length, Recordings: items.filter((i) => i.Kind === 'recording' || /^(audio|video)\//.test(i.ContentType || '')).length };
+            if (!q.includes('m.EventId')) delete row.EventId;
+            if (joined) Object.assign(row, { EvId: ev ? ev.Id : null, EvStart: ev ? ev.StartDateTime : null, EvLoc: ev ? ev.Location : null });
+            return row;
         }).sort((x, y) => (y.StartsAt || 0) - (x.StartsAt || 0)));
     }
     if (/^SELECT m\.Id, m\.Title, m\.StartsAt, m\.Location, m\.Attendees/.test(q) && q.includes('WHERE m.Id = @id AND')) {
-        return rs(s.meetings.filter((m) => m.Id === inputs.id && inScope(q, inputs)(m)).map((m) => ({ ...m, CreatedByName: nameOf(m.CreatedBy), ModifiedByName: nameOf(m.ModifiedBy) })));
+        return rs(s.meetings.filter((m) => m.Id === inputs.id && inScope(q, inputs)(m)).map((m) => {
+            const row = { ...m, CreatedByName: nameOf(m.CreatedBy), ModifiedByName: nameOf(m.ModifiedBy) };
+            if (!q.includes('m.EventId')) delete row.EventId;
+            return row;
+        }));
     }
     if (/^SELECT TOP 50 m\.Id, m\.Title, m\.StartsAt, m\.Restricted FROM dbo\.Meetings m WHERE m\.IsDeleted = 0 AND \(m\.Title LIKE @like/.test(q)) {
         const re = new RegExp(String(inputs.like).replace(/^%|%$/g, ''), 'i');
@@ -180,6 +241,7 @@ function runQuery(s, text, inputs) {
         const m = { Id: nextId++, SubscriptionId: inputs.sub, Restricted: false, CreatedBy: inputs.me, ModifiedBy: inputs.me, CreatedDate: now(), ModifiedDate: now(), IsDeleted: false };
         cols.forEach((c, i) => { m[c] = inputs[vals[i].slice(1)]; });
         m.Restricted = !!m.Restricted;
+        checkEventIndex(s, m);
         s.meetings.push(m);
         return rs([{ Id: m.Id }], [1]);
     }
@@ -238,7 +300,9 @@ function runQuery(s, text, inputs) {
     if (mm) {
         const r = s[tableOf(mm[1])].find((x) => x.Id === inputs.id);
         if (!r) return rs([], [0]);
+        const before = { ...r };
         applySets(r, splitSets(mm[2]), inputs);
+        if (mm[1] === 'Meetings') { try { checkEventIndex(s, r); } catch (e) { Object.assign(r, before); throw e; } }
         return rs([], [1]);
     }
     mm = q.match(/^DELETE FROM dbo\.(LibraryFolders|Meetings) WHERE Id = @id$/);
@@ -547,4 +611,129 @@ test('file names are made safe for storage', () => {
     assert.equal(handler._slug('../../etc/passwd'), 'passwd');
     assert.equal(handler._slug('.hidden'), 'hidden');
     assert.equal(handler._slug('Recording.WEBM'), 'Recording.webm');
+});
+
+// ---------------- the calendar ----------------
+const TZ = 'America/Chicago';
+const utc = (s) => new Date(s + 'Z');
+function calendar() {
+    store.events.push(
+        { Id: 501, Title: 'QA-TEST Staff meeting', StartDateTime: utc('2026-12-10T15:00:00'), EndDateTime: utc('2026-12-10T16:00:00'), Location: 'Break room', EventType: 'meeting', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null },
+        { Id: 502, Title: 'QA-TEST 1:1', StartDateTime: utc('2026-12-08T17:00:00'), EndDateTime: utc('2026-12-08T17:30:00'), Location: null, EventType: 'meeting', ClinicId: 7, DashboardScope: 'mine', OrganizerUserId: 15 },
+        { Id: 503, Title: 'QA-TEST Time off', StartDateTime: utc('2026-12-09T06:00:00'), EndDateTime: utc('2026-12-10T06:00:00'), Location: null, EventType: 'pto', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null },
+        { Id: 504, Title: 'QA-TEST Other office meeting', StartDateTime: utc('2026-12-09T15:00:00'), EndDateTime: utc('2026-12-09T16:00:00'), Location: null, EventType: 'meeting', ClinicId: 9, DashboardScope: 'office', OrganizerUserId: null },
+        { Id: 505, Title: 'QA-TEST Next month', StartDateTime: utc('2027-01-20T15:00:00'), EndDateTime: utc('2027-01-20T16:00:00'), Location: null, EventType: 'meeting', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null },
+        { Id: 506, Title: 'QA-TEST Training', StartDateTime: utc('2026-12-04T01:30:00'), EndDateTime: utc('2026-12-04T02:30:00'), Location: 'Room 2', EventType: 'training', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null },
+        { Id: 507, Title: 'QA-TEST Huddle', StartDateTime: utc('2026-12-05T14:00:00'), EndDateTime: utc('2026-12-05T14:15:00'), Location: null, EventType: 'meeting', ClinicId: 7, DashboardScope: 'office', OrganizerUserId: null }
+    );
+    store.eventPeople.push({ EventId: 501, UserId: 14, DisplayName: null }, { EventId: 501, UserId: null, DisplayName: 'Dr. QA-TEST Visitor' }, { EventId: 501, UserId: 14, DisplayName: 'QA-TEST Staff' });
+}
+
+test('calendar: before part 2 of the SQL, the Library still works', async () => {
+    calReady = false;
+    calendar();
+    let r = await call(PEOPLE.staff, 'calendar', { query: { from: '2026-12-03', tz: TZ } });
+    assert.equal(r.status, 503);
+    assert.equal(r.body.code, 'LINK_MISSING');
+    const o = await ok(call(PEOPLE.staff, 'overview', { query: { tz: TZ } }));
+    assert.equal(o.calendar.ready, false);
+    const m = await ok(call(PEOPLE.staff, 'meetings', { method: 'POST', body: { title: 'QA-TEST plain', startsAt: '2026-12-03T09:00' } }), 201);
+    const got = await ok(call(PEOPLE.staff, 'meetings', { id: m.id, query: { tz: TZ } }));
+    assert.equal(got.calendar, null);
+    assert.equal(got.eventId, null);
+    r = await call(PEOPLE.staff, 'meetings', { method: 'PUT', id: m.id, body: { eventId: 501 } });
+    assert.equal(r.status, 503);
+});
+
+test('calendar: coming-up meetings, and opening their notes', async () => {
+    calendar();
+    let r = await call(PEOPLE.staff, 'calendar', { query: { from: '2026-12-03' } });
+    assert.equal(r.status, 400, 'needs the time zone');
+    let list = (await ok(call(PEOPLE.staff, 'calendar', { query: { from: '2026-12-03', tz: TZ } }))).events;
+    assert.deepEqual(list.map((e) => [e.eventId, e.startsAt]), [[506, '2026-12-03T19:30'], [507, '2026-12-05T08:00'], [501, '2026-12-10T09:00']],
+        'meetings and trainings in the next two weeks, in local time; not time off, other offices, other people\'s private events, or next month');
+    list = (await ok(call(PEOPLE.hygienist, 'calendar', { query: { from: '2026-12-03', tz: TZ } }))).events;
+    assert.ok(list.some((e) => e.eventId === 502), 'your own private meeting shows for you');
+
+    const first = await ok(call(PEOPLE.staff, 'calendar', { method: 'POST', id: 501, query: { tz: TZ } }), 201);
+    assert.equal(first.created, true);
+    const m = await ok(call(PEOPLE.staff, 'meetings', { id: first.id, query: { tz: TZ } }));
+    assert.equal(m.title, 'QA-TEST Staff meeting');
+    assert.equal(m.startsAt, '2026-12-10T09:00');
+    assert.equal(m.location, 'Break room');
+    assert.deepEqual(m.attendees, [{ id: 14, name: 'QA-TEST Staff' }, { id: null, name: 'Dr. QA-TEST Visitor' }]);
+    assert.equal(m.eventId, 501);
+    assert.deepEqual(m.calendar, { eventId: 501, missing: false, visible: true, title: 'QA-TEST Staff meeting', startsAt: '2026-12-10T09:00', endsAt: '2026-12-10T10:00', location: 'Break room' });
+
+    const again = await ok(call(PEOPLE.owner, 'calendar', { method: 'POST', id: 501, query: { tz: TZ } }));
+    assert.deepEqual(again, { id: first.id, created: false }, 'everyone opens the same notes');
+    list = (await ok(call(PEOPLE.staff, 'calendar', { query: { from: '2026-12-03', tz: TZ } }))).events;
+    assert.ok(!list.some((e) => e.eventId === 501), 'a meeting with notes leaves the coming-up list');
+
+    // The meeting moves on the calendar: the Library follows.
+    Object.assign(store.events.find((e) => e.Id === 501), { StartDateTime: utc('2026-12-11T16:30:00'), EndDateTime: utc('2026-12-11T17:30:00'), Location: 'QA-TEST Zoom' });
+    const o = await ok(call(PEOPLE.owner, 'overview', { query: { tz: TZ } }));
+    assert.equal(o.calendar.ready, true);
+    const row = o.meetings.find((x) => x.id === first.id);
+    assert.equal(row.startsAt, '2026-12-11T10:30');
+    assert.equal(row.location, 'QA-TEST Zoom');
+    assert.equal(row.onCalendar, true);
+    assert.equal(store.meetings.find((x) => x.Id === first.id).StartsAt.toISOString().slice(0, 16), '2026-12-11T10:30', 'saved, so the Library sorts and searches by the new time');
+
+    // Who can't open them
+    r = await call(PEOPLE.otherOwner, 'calendar', { method: 'POST', id: 501, query: { tz: TZ } });
+    assert.equal(r.status, 404, 'another office\'s calendar');
+    r = await call(PEOPLE.staff, 'calendar', { method: 'POST', id: 502, query: { tz: TZ } });
+    assert.equal(r.status, 404, 'someone else\'s private event');
+    await ok(call(PEOPLE.manager, 'meetings', { method: 'PUT', id: first.id, body: { restricted: true } }));
+    r = await call(PEOPLE.staff, 'calendar', { method: 'POST', id: 501, query: { tz: TZ } });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'RESTRICTED');
+    lockdown(15, [{ CategoryKey: 'library', PermissionKey: 'view', AccessLevel: 'readonly' }]);
+    r = await call(PEOPLE.hygienist, 'calendar', { method: 'POST', id: 507, query: { tz: TZ } });
+    assert.equal(r.status, 403, 'read-only people can open notes but not start them');
+    assert.deepEqual((await ok(call(PEOPLE.hygienist, 'calendar', { query: { from: '2026-12-03', tz: TZ } }))).events, []);
+
+    // Taken off the calendar: the notes stay, marked as no longer on the calendar.
+    store.events = store.events.filter((e) => e.Id !== 501);
+    const gone = await ok(call(PEOPLE.manager, 'meetings', { id: first.id, query: { tz: TZ } }));
+    assert.deepEqual(gone.calendar, { eventId: 501, missing: true });
+    assert.equal(gone.startsAt, '2026-12-11T10:30', 'keeps the last time it had');
+});
+
+test('calendar: linking a Library meeting to an event, and the trash', async () => {
+    calendar();
+    const a = await ok(call(PEOPLE.owner, 'meetings', { method: 'POST', body: { title: 'QA-TEST Planning', startsAt: '2026-12-05T08:00' } }), 201);
+    const b = await ok(call(PEOPLE.owner, 'meetings', { method: 'POST', body: { title: 'QA-TEST Second', startsAt: '2026-12-05T08:00' } }), 201);
+    const linked = await ok(call(PEOPLE.owner, 'meetings', { method: 'PUT', id: a.id, body: { eventId: 507 } }));
+    assert.equal(linked.eventId, 507);
+    let r = await call(PEOPLE.owner, 'meetings', { method: 'PUT', id: b.id, body: { eventId: 507 } });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'ALREADY_LINKED');
+    assert.equal(r.body.meetingId, a.id);
+    r = await call(PEOPLE.owner, 'meetings', { method: 'PUT', id: b.id, body: { eventId: 502 } });
+    assert.equal(r.status, 404, 'not someone else\'s private event');
+    r = await call(PEOPLE.owner, 'meetings', { method: 'PUT', id: b.id, body: { eventId: 504 } });
+    assert.equal(r.status, 404, 'not another office\'s event');
+    const opened = await ok(call(PEOPLE.staff, 'calendar', { method: 'POST', id: 507, query: { tz: TZ } }));
+    assert.deepEqual(opened, { id: a.id, created: false }, 'the calendar button finds the linked meeting');
+    const unlinked = await ok(call(PEOPLE.owner, 'meetings', { method: 'PUT', id: a.id, body: { eventId: null } }));
+    assert.equal(unlinked.eventId, null);
+
+    // In the trash, then the event gets new notes, then the old meeting comes back: it loses the link.
+    await ok(call(PEOPLE.owner, 'meetings', { method: 'PUT', id: a.id, body: { eventId: 507 } }));
+    await ok(call(PEOPLE.owner, 'meetings', { method: 'DELETE', id: a.id }));
+    const fresh = await ok(call(PEOPLE.staff, 'calendar', { method: 'POST', id: 507, query: { tz: TZ } }), 201);
+    assert.notEqual(fresh.id, a.id);
+    await ok(call(PEOPLE.owner, 'trash', { method: 'PUT', body: { type: 'meeting', id: a.id } }));
+    assert.equal(store.meetings.find((m) => m.Id === a.id).EventId, null);
+    assert.equal(store.meetings.find((m) => m.Id === fresh.id).EventId, 507);
+
+    // Two people at the same moment: the index keeps one set of notes.
+    store.meetings.push({ Id: 900, SubscriptionId: 3, Title: 'QA-TEST race', EventId: 506, IsDeleted: false, Restricted: false, CreatedBy: 13 });
+    hideNotesOnce = true;
+    const race = await ok(call(PEOPLE.staff, 'calendar', { method: 'POST', id: 506, query: { tz: TZ } }));
+    assert.deepEqual(race, { id: 900, created: false });
+    assert.equal(hideNotesOnce, false);
+    assert.equal(store.meetings.filter((m) => m.EventId === 506).length, 1, 'no second set of notes');
 });

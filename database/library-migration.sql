@@ -4,7 +4,8 @@
 -- what each file is, where it is filed, and who can see it.
 --   dbo.LibraryFolders  folders (and folders inside folders); Restricted = only people allowed to see restricted items,
 --                       Locked = only people who manage the Library can add or change things inside
---   dbo.Meetings        a meeting: when, who attended, agenda, notes, decisions, action items
+--   dbo.Meetings        a meeting: when, who attended, agenda, notes, decisions, action items;
+--                       EventId links it to its calendar event (part 2, at the end)
 --   dbo.LibraryItems    a file, a note or a recording, in a folder or attached to a meeting
 -- Everything deleted goes to the trash first (IsDeleted), and can be put back.
 --
@@ -105,3 +106,27 @@ SELECT
     (SELECT COUNT(*) FROM dbo.LibraryFolders) AS Folders,
     (SELECT COUNT(*) FROM dbo.Meetings) AS Meetings,
     (SELECT COUNT(*) FROM dbo.LibraryItems) AS Items;
+
+-- ---------------------------------------------------------------------------
+-- Part 2 (added later): link Library meetings to calendar events.
+-- The calendar says when and where; the Library keeps the notes. Safe to run again.
+-- ---------------------------------------------------------------------------
+IF COL_LENGTH('dbo.Meetings', 'EventId') IS NULL
+BEGIN
+    ALTER TABLE dbo.Meetings ADD EventId INT NULL;
+    PRINT 'Added dbo.Meetings.EventId';
+END
+ELSE PRINT 'OK: dbo.Meetings.EventId already exists';
+GO
+
+-- One set of notes per calendar event in each office (meetings in the trash don't count).
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_Meetings_Event' AND object_id = OBJECT_ID('dbo.Meetings'))
+BEGIN
+    CREATE UNIQUE INDEX UX_Meetings_Event ON dbo.Meetings (SubscriptionId, EventId) WHERE EventId IS NOT NULL AND IsDeleted = 0;
+    PRINT 'Created UX_Meetings_Event';
+END
+ELSE PRINT 'OK: UX_Meetings_Event already exists';
+GO
+
+-- Check: how many meetings are linked to the calendar
+SELECT COUNT(*) AS Meetings, SUM(CASE WHEN EventId IS NOT NULL THEN 1 ELSE 0 END) AS OnTheCalendar FROM dbo.Meetings;
