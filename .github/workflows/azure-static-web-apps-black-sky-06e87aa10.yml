@@ -7,6 +7,7 @@ on:
       - main
       - feature/attendance-pto-api
       - black-sky-starter
+      - dev
   pull_request:
     types: [opened, synchronize, reopened, closed]
     branches:
@@ -14,7 +15,7 @@ on:
 
 jobs:
   build_and_deploy_job:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+    if: (github.event_name == 'push' && github.ref_name != 'dev') || (github.event_name == 'workflow_dispatch' && github.ref_name != 'dev') || (github.event_name == 'pull_request' && github.event.action != 'closed')
     runs-on: ubuntu-latest
     name: Build and Deploy Job
     steps:
@@ -35,6 +36,28 @@ jobs:
           api_location: "api" # Api source code path - optional
           output_location: "" # Built app content directory - optional
           ###### End of Repository/Build Configurations ######
+
+  # Test site: every push to the dev branch deploys to the fixed "dev" preview environment (never production)
+  deploy_dev_job:
+    if: github.event_name == 'push' && github.ref_name == 'dev'
+    runs-on: ubuntu-latest
+    name: Deploy Dev Test Site
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          submodules: true
+          lfs: false
+      - name: Deploy to dev environment
+        id: deploydev
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN_BLACK_SKY_06E87AA10 }}
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          action: "upload"
+          deployment_environment: "dev"
+          app_location: "/"
+          api_location: "api"
+          output_location: ""
 
   close_pull_request_job:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
