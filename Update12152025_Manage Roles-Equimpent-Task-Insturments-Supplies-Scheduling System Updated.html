@@ -1634,7 +1634,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="reform-ux.css?v=20261125-ux8">
     <link rel="stylesheet" href="forms-builder.css?v=20261202-onboarding-v235">
-    <link rel="stylesheet" href="ui-tweaks.css?v=20261205-ui1">
+    <link rel="stylesheet" href="ui-tweaks.css?v=20261205-ui2">
     <script src="reform-ux.js?v=20261125-ux8" defer></script>
     <script src="forms-render.js?v=20261202-onboarding-v235" defer></script>
     <script src="forms-templates.js?v=20261202-onboarding-v235" defer></script>
@@ -13034,11 +13034,15 @@
                 // Update displayed user name
                 const displayNameEl = document.getElementById('displayUserName');
                 if (displayNameEl) {
-                    displayNameEl.textContent = loggedInUser;
+                    // Show the person's name (fall back to the login) instead of the email
+                    const sessionFullName = String(normalizedSessionUser.name || [normalizedSessionUser.firstName, normalizedSessionUser.lastName].filter(Boolean).join(' ') || '').trim();
+                    displayNameEl.textContent = sessionFullName || loggedInUser;
+                    displayNameEl.title = loggedInUser;
                 }
                 
                 // Update UI for role
                 updateUIForRole();
+                if (typeof window.rdShowSessionRoleLabel === 'function') window.rdShowSessionRoleLabel(normalizedSessionUser.role);
 
                 if (typeof refreshCurrentSessionPermissionsFromAPI === 'function') {
                     Promise.resolve(refreshCurrentSessionPermissionsFromAPI(normalizedSessionUser))
@@ -63557,8 +63561,23 @@
             
             // Update user role display
             const roleDisplay = document.getElementById('currentRole');
-            roleDisplay.textContent = currentRole === 'admin' ? 'Administrator' : 'User';
+            if (roleDisplay) roleDisplay.textContent = rdFormatRoleLabel(localStorage.getItem('userRole') || currentRole);
         }
+
+        // Access level shown under the user's name in the right rail (e.g. "Admin")
+        function rdFormatRoleLabel(role) {
+            const r = String(role || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+            if (!r) return 'User';
+            const known = { 'admin': 'Admin', 'administrator': 'Admin', 'owner': 'Owner', 'user': 'User', 'subscriber': 'Subscriber', 'subscription admin': 'Subscription Admin', 'platform admin': 'Platform Admin', 'manager': 'Manager' };
+            return known[r] || r.replace(/\b\w/g, (c) => c.toUpperCase());
+        }
+
+        function rdShowSessionRoleLabel(role) {
+            const roleDisplay = document.getElementById('currentRole');
+            if (roleDisplay) roleDisplay.textContent = rdFormatRoleLabel(role || localStorage.getItem('userRole'));
+        }
+        window.rdFormatRoleLabel = rdFormatRoleLabel;
+        window.rdShowSessionRoleLabel = rdShowSessionRoleLabel;
 
         function updateViewTitle() {
             const currentRole = root.getAttribute('data-role');
