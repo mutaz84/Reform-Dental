@@ -260,14 +260,79 @@
     window.rdLoadOfficeFiles = loadFiles;
     window.rdAddOfficeFile = addFile;
 
+    // ---------- Evacuation plan: view mode (Edit Plan / Print / Delete) vs edit mode (Save) ----------
+    function savedPlanUrl() {
+        var plan = (typeof currentOfficeInfo !== 'undefined' && currentOfficeInfo) || window.currentOfficeInfo || {};
+        return String(plan.imageUrl || '');
+    }
+
+    function show(id, on) { var e = document.getElementById(id); if (e) e.style.display = on ? '' : 'none'; }
+
+    function setMode(mode) {
+        var hasPlan = !!savedPlanUrl();
+        if (mode === 'view' && !hasPlan) mode = 'edit';
+        var view = mode === 'view';
+        show('evacUploadGroup', !view);
+        show('evacSaveBtn', !view);
+        show('evacCancelBtn', !view && hasPlan);
+        show('evacEditBtn', view);
+        show('evacDeleteBtn', hasPlan);
+        show('evacPrintBtn', true);
+        var notes = document.getElementById('clinicEditPlanDescription');
+        if (notes) {
+            notes.readOnly = view;
+            notes.style.background = view ? 'var(--bg-secondary, #f8fafc)' : '';
+        }
+        var input = document.getElementById('clinicEditPlanUpload');
+        if (view) {
+            if (input) input.value = '';
+            showPreview(savedPlanUrl(), 'Current evacuation plan');
+        }
+        var status = document.getElementById('clinicEditPlanUploadStatus');
+        if (status && view) status.innerHTML = '';
+    }
+
+    function wrapPlanFunctions() {
+        if (window.__rdEvacWrapped) return true;
+        if (typeof window.saveClinicEditPlanInfo !== 'function' || typeof window.populateClinicEditPlanInfo !== 'function') return false;
+        var origSave = window.saveClinicEditPlanInfo;
+        window.saveClinicEditPlanInfo = async function () {
+            var before = savedPlanUrl();
+            var result = await origSave.apply(this, arguments);
+            var after = savedPlanUrl();
+            // Saved when a plan is now stored (and something was chosen or it already existed).
+            if (after && (after !== before || !(document.getElementById('clinicEditPlanUpload') || {}).files?.length)) setMode('view');
+            return result;
+        };
+        var origPopulate = window.populateClinicEditPlanInfo;
+        window.populateClinicEditPlanInfo = function () {
+            var r = origPopulate.apply(this, arguments);
+            setMode(savedPlanUrl() ? 'view' : 'edit');
+            return r;
+        };
+        window.__rdEvacWrapped = true;
+        return true;
+    }
+
+    function deletePlan() {
+        if (!savedPlanUrl()) { setMode('edit'); return; }
+        if (!window.confirm('Delete the Emergency Evacuation Plan? It is required, so upload a new one afterwards.')) return;
+        Promise.resolve(typeof window.clearClinicEditPlanInfo === 'function' ? window.clearClinicEditPlanInfo() : null)
+            .then(function () { showPreview('', ''); setMode('edit'); });
+    }
+
+    window.rdSetEvacuationPlanMode = setMode;
+    window.rdDeleteEvacuationPlan = deletePlan;
+
     window.rdOfficePlanMediaHtml = mediaHtml;
     window.rdShowClinicPlanPreview = function (url) { showPreview(url, 'Current evacuation plan'); };
     window.rdIsOfficePlanPdf = isPdfUrl;
 
     function init() {
         wireUpload();
+        wrapPlanFunctions();
         var tries = 0;
-        var t = setInterval(function () { wireUpload(); if (++tries > 20) clearInterval(t); }, 500);
+        var t = setInterval(function () { wireUpload(); wrapPlanFunctions(); if (++tries > 20) clearInterval(t); }, 500);
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
