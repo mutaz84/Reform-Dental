@@ -962,14 +962,52 @@
                 'Guidelines',
                 'Video Library',
                 'Support',
-                'Rolodex',
-                '?? Team Chat',
-                'Team Chat',
-                'Time Off'
+                'Rolodex'
             ]);
-            const hiddenSectionTitles = new Set([
-                'HR & PERSONAL'
+            const hiddenSectionTitles = new Set([]);
+            // Shown greyed out with a "Soon" tag instead of hidden (HR & Personal, Resources)
+            const comingSoonLabels = new Set([
+                'My Profile',
+                'Pay Stubs',
+                'My Documents',
+                'Benefits',
+                'Evaluations',
+                'Onboarding',
+                'My Compliances',
+                'Training',
+                'Guidelines',
+                'Video Library',
+                'Support',
+                'Rolodex'
             ]);
+            function navLabel(element) {
+                const labelNode = element.querySelector?.('span:not(.nav-badge):not(.rd-soon-pill), .nav-label, .menu-label');
+                return String((labelNode || element).textContent || '').replace(/\s+/g, ' ').trim();
+            }
+            function markComingSoon(item) {
+                if (!item.classList.contains('rd-coming-soon')) {
+                    item.classList.add('rd-coming-soon');
+                    item.setAttribute('aria-disabled', 'true');
+                    item.setAttribute('title', 'Coming soon');
+                    if (!item.querySelector('.rd-soon-pill')) {
+                        const pill = document.createElement('span');
+                        pill.className = 'rd-soon-pill';
+                        pill.textContent = 'Soon';
+                        item.appendChild(pill);
+                    }
+                }
+                if (item.getAttribute('data-black-sky-hidden') === '1') item.removeAttribute('data-black-sky-hidden');
+                item.style.removeProperty('display');
+            }
+            document.addEventListener('click', function (event) {
+                const t = event.target;
+                const item = t && t.closest ? t.closest('.rd-coming-soon') : null;
+                if (!item) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+                if (typeof window.showNotification === 'function') window.showNotification(navLabel(item) + ' is coming soon.', 'info');
+            }, true);
 
             window.RD_BLACK_SKY_ALLOWED_VIEW_NAMES = allowedViewNames;
             function extractTargetView(element) {
@@ -1319,6 +1357,10 @@
                 });
 
                 document.querySelectorAll('.nav-item, a[onclick*="switchContentView"], button[onclick*="switchContentView"], [role="button"][onclick*="switchContentView"]').forEach((item) => {
+                    if (item.classList.contains('nav-item') && comingSoonLabels.has(navLabel(item))) {
+                        markComingSoon(item);
+                        return;
+                    }
                     if (shouldHideAction(item)) {
                         item.style.display = 'none';
                         item.setAttribute('data-black-sky-hidden', '1');
@@ -1635,7 +1677,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="reform-ux.css?v=20261125-ux8">
     <link rel="stylesheet" href="forms-builder.css?v=20261202-onboarding-v235">
-    <link rel="stylesheet" href="ui-tweaks.css?v=20261205-ui11">
+    <link rel="stylesheet" href="ui-tweaks.css?v=20261205-ui12">
     <script src="user-menu.js?v=20261205-um2" defer></script>
     <script src="reform-ux.js?v=20261125-ux8" defer></script>
     <script src="forms-render.js?v=20261202-onboarding-v235" defer></script>
@@ -5548,7 +5590,7 @@
                             </a>
                             <a href="#" class="nav-item chat-nav-item" onclick="openChat(); return false;" style="position: relative; background: linear-gradient(135deg, rgba(6, 182, 212, 0.15), rgba(8, 145, 178, 0.1)); border: 1px solid rgba(6, 182, 212, 0.4); border-radius: 8px; margin-top: 0.5rem;">
                                 <i class="fas fa-comments" style="color: #06b6d4;"></i>
-                                <span style="color: #06b6d4; font-weight: 600;">?? Team Chat</span>
+                                <span style="color: #06b6d4; font-weight: 600;">Team Chat</span>
                                 <span class="chat-unread-badge" style="display: none; position: absolute; top: 4px; right: 8px; background: #ef4444; color: white; font-size: 0.65rem; min-width: 18px; height: 18px; border-radius: 9px; align-items: center; justify-content: center; font-weight: 600;">0</span>
                             </a>
                         </div>
@@ -94333,7 +94375,7 @@ function initChatHighlight() {
             if (span) {
                 span.style.color = '#06b6d4';
                 span.style.fontWeight = '600';
-                span.innerHTML = '?? Team Chat';
+                span.textContent = 'Team Chat';
             }
         }
     });
