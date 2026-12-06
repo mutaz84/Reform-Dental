@@ -561,9 +561,12 @@
         var n = dueCount();
         var badge = b.querySelector('.rd-notes-badge');
         if (!badge) { badge = document.createElement('span'); badge.className = 'rd-notes-badge'; b.appendChild(badge); }
-        badge.textContent = n > 99 ? '99+' : String(n);
-        badge.hidden = !n;
-        b.title = n ? 'Notes: ' + n + ' due' : 'Notes';
+        // Only touch the DOM when something changed; otherwise the page-wide observer below loops forever.
+        var text = n > 99 ? '99+' : String(n);
+        if (badge.textContent !== text) badge.textContent = text;
+        if (badge.hidden !== !n) badge.hidden = !n;
+        var title = n ? 'Notes: ' + n + ' due' : 'Notes';
+        if (b.title !== title) b.title = title;
     }
     function renderAll() { renderPage(); renderPanel(); renderDashboard(); renderBadge(); }
 
