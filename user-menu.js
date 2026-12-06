@@ -22,7 +22,8 @@
             '#' + MENU_ID + ' button i { width: 16px; text-align: center; font-size: 12px; }',
             '#' + MENU_ID + ' .rd-um-head { padding: 6px 10px 8px; border-bottom: 1px solid var(--border-color, #e2e8f0); margin-bottom: 4px; }',
             '#' + MENU_ID + ' .rd-um-name { font-size: 12.5px; font-weight: 700; color: var(--text-primary, #0f172a); }',
-            '#' + MENU_ID + ' .rd-um-email { font-size: 11px; color: var(--text-secondary, #64748b); word-break: break-all; }'
+            '#' + MENU_ID + ' .rd-um-email { font-size: 11px; color: var(--text-secondary, #64748b); word-break: break-all; }',
+            '.hub-logout-section { border-top: 1px solid var(--border-color, #e2e8f0); margin-top: 6px !important; padding-top: 6px !important; }'
         ].join('\n');
         document.head.appendChild(style);
     }
@@ -134,13 +135,39 @@
         });
     }
 
+    // "Log out" at the bottom of the My Hub tab
+    function ensureHubLogout() {
+        if (document.getElementById('hubLogoutNavItem')) return;
+        var panel = document.getElementById('urrMenuPanel');
+        if (!panel) return;
+        var sections = panel.querySelectorAll('.nav-section');
+        if (!sections.length) return;
+        var last = sections[sections.length - 1];
+        var wrap = document.createElement('div');
+        wrap.className = 'nav-section hub-logout-section';
+        wrap.setAttribute('data-section', 'hub-logout');
+        var a = document.createElement('a');
+        a.href = '#';
+        a.id = 'hubLogoutNavItem';
+        a.className = 'nav-item';
+        a.innerHTML = '<i class="fas fa-sign-out-alt" style="color:#ef4444"></i><span>Log out</span>';
+        a.addEventListener('click', function (e) {
+            e.preventDefault();
+            if (typeof window.logout === 'function') window.logout();
+        });
+        wrap.appendChild(a);
+        last.parentNode.insertBefore(wrap, last.nextSibling);
+    }
+
     function init() {
         injectStyles();
         wire();
+        ensureHubLogout();
         // The profile block is moved into the right rail after load; re-check briefly.
         var tries = 0;
         var t = setInterval(function () {
             wire();
+            ensureHubLogout();
             if (++tries > 20) clearInterval(t);
         }, 500);
     }

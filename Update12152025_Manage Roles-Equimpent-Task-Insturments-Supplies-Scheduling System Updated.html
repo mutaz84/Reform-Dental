@@ -1635,8 +1635,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="reform-ux.css?v=20261125-ux8">
     <link rel="stylesheet" href="forms-builder.css?v=20261202-onboarding-v235">
-    <link rel="stylesheet" href="ui-tweaks.css?v=20261205-ui10">
-    <script src="user-menu.js?v=20261205-um1" defer></script>
+    <link rel="stylesheet" href="ui-tweaks.css?v=20261205-ui11">
+    <script src="user-menu.js?v=20261205-um2" defer></script>
     <script src="reform-ux.js?v=20261125-ux8" defer></script>
     <script src="forms-render.js?v=20261202-onboarding-v235" defer></script>
     <script src="forms-templates.js?v=20261202-onboarding-v235" defer></script>
@@ -109287,11 +109287,14 @@ console.log('? Global functions exported to window object');
             ['manageRoomsMenuItem', 'Rooms Setup'],
             ['manageRolesMenuItem', 'Roles Setup'],
             ['dataImportMenuItem', 'Data Import'],
-            ['mySubscriptionMenuItem', 'Subscription']
+            ['mySubscriptionMenuItem', 'Subscription'],
+            ['rightRailLayoutMenuItem', 'Right Rail Layout', 'setupPrefsHost'],
+            ['toggleSidebarSideMenuItem', null, 'setupPrefsHost']
         ];
-        items.forEach(([id, label]) => {
+        items.forEach(([id, label, hostId]) => {
             const item = document.getElementById(id);
-            if (!item || item.parentNode === host) return;
+            const target = hostId ? (rail.querySelector('#' + hostId) || host) : host;
+            if (!item || item.parentNode === target) return;
             const rawOnclick = item.getAttribute('onclick') || '';
             const railOnclick = rawOnclick
                 .replace(/;?\s*toggleSettingsMenu\(\);?/g, ';')
@@ -109299,10 +109302,14 @@ console.log('? Global functions exported to window object');
                 .trim();
             if (railOnclick) item.setAttribute('onclick', railOnclick);
             const span = item.querySelector('span');
-            if (span) span.textContent = label;
+            if (span && label) span.textContent = label;
             item.classList.add('manager-settings-menu-item', 'setup-menu-item');
-            host.appendChild(item);
+            target.appendChild(item);
         });
+        // Theme controls (day/night + theme style) live in Setup > Preferences
+        const themeHost = rail.querySelector('#setupThemeHost');
+        const themeControls = document.querySelector('.theme-controls');
+        if (themeHost && themeControls && themeControls.parentNode !== themeHost) themeHost.appendChild(themeControls);
     }
     window.rdMoveSetupItemsIntoSetupTab = () => moveSetupItemsIntoSetupTab(document.getElementById('unifiedRightRail'));
 
@@ -109398,6 +109405,11 @@ console.log('? Global functions exported to window object');
                     <div class="nav-section" data-section="setup">
                         <div class="nav-title"><span>SETUP</span></div>
                         <div class="setup-panel-links manager-settings-tools" id="setupToolsHost" aria-label="Office setup tools"></div>
+                    </div>
+                    <div class="nav-section" data-section="setup-preferences">
+                        <div class="nav-title"><span>PREFERENCES</span></div>
+                        <div class="setup-theme-host" id="setupThemeHost"></div>
+                        <div class="setup-panel-links manager-settings-tools" id="setupPrefsHost" aria-label="Display preferences"></div>
                     </div>
                 </div>
                 <div class="urr-quick-calendar-host" id="urrQuickCalendarHost">
@@ -110116,10 +110128,11 @@ console.log('? Global functions exported to window object');
                 }
             } catch (_) {}
 
-            // Keep theme controls inside settings dropdown
+            // Theme controls live in Setup > Preferences when that tab exists; otherwise inside the settings dropdown
             try {
-                if (themeControls && themeControls.parentNode !== dropdownTop) {
-                    dropdownTop.appendChild(themeControls);
+                const themeTarget = document.getElementById('setupThemeHost') || dropdownTop;
+                if (themeControls && themeControls.parentNode !== themeTarget) {
+                    themeTarget.appendChild(themeControls);
                 }
             } catch (_) {}
         }
