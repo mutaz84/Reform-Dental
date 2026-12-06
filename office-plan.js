@@ -143,14 +143,8 @@
         return n ? n + ' B' : '';
     }
 
-    function renderFiles() {
-        var box = document.getElementById('officeFilesList');
-        if (!box) return;
-        if (!filesCache.length) {
-            box.innerHTML = '<div style="padding:0.9rem;border:1px dashed var(--border-color,#e2e8f0);border-radius:8px;color:var(--text-tertiary,#94a3b8);font-size:0.85rem;text-align:center;">No office files yet. Click Add Files below.</div>';
-            return;
-        }
-        box.innerHTML = filesCache.map(function (f) {
+    function fileRowsHtml(list, allowDelete) {
+        return list.map(function (f) {
             var pdf = /pdf/i.test(f.MimeType || '') || /\.pdf$/i.test(f.FileName || '');
             var date = f.UploadedAt ? new Date(f.UploadedAt).toLocaleDateString() : '';
             return '<div class="rd-office-file-row" style="display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:8px;">' +
@@ -158,10 +152,40 @@
                 '<div style="flex:1;min-width:0;"><div style="font-weight:700;font-size:0.88rem;color:var(--text-primary,#0f172a);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(f.Name) + '</div>' +
                 '<div style="font-size:0.75rem;color:var(--text-tertiary,#94a3b8);">' + esc([f.FileName, fmtSize(f.SizeBytes), date].filter(Boolean).join(' · ')) + '</div></div>' +
                 '<button type="button" data-of-act="view" data-of-id="' + esc(f.FileId) + '" style="padding:5px 10px;border:1px solid var(--border-color,#e2e8f0);border-radius:7px;background:var(--bg-secondary,#f8fafc);cursor:pointer;font-weight:600;font-size:12px;"><i class="fas fa-eye" style="margin-right:4px;"></i>View / Print</button>' +
-                '<button type="button" data-of-act="delete" data-of-id="' + esc(f.FileId) + '" title="Delete" style="padding:5px 9px;border:1px solid #fecaca;border-radius:7px;background:#fff5f5;color:#b91c1c;cursor:pointer;font-size:12px;"><i class="fas fa-trash"></i></button>' +
+                (allowDelete ? '<button type="button" data-of-act="delete" data-of-id="' + esc(f.FileId) + '" title="Delete" style="padding:5px 9px;border:1px solid #fecaca;border-radius:7px;background:#fff5f5;color:#b91c1c;cursor:pointer;font-size:12px;"><i class="fas fa-trash"></i></button>' : '') +
                 '</div>';
         }).join('');
     }
+
+    function renderFiles() {
+        var box = document.getElementById('officeFilesList');
+        if (!box) return;
+        if (!filesCache.length) {
+            box.innerHTML = '<div style="padding:0.9rem;border:1px dashed var(--border-color,#e2e8f0);border-radius:8px;color:var(--text-tertiary,#94a3b8);font-size:0.85rem;text-align:center;">No office files yet. Click Add Files below.</div>';
+            return;
+        }
+        box.innerHTML = fileRowsHtml(filesCache, true);
+    }
+
+    // Clinic profile "Files" tab: read-only list (View / Print). Files are added or deleted in Edit Clinic.
+    function showOfficeFilesTab(container) {
+        if (!container) return;
+        container.innerHTML = '<div style="color:var(--text-tertiary,#94a3b8);font-size:0.85rem;padding:0.5rem;"><i class="fas fa-spinner fa-spin"></i> Loading files...</div>';
+        fetch(API, { cache: 'no-store', credentials: 'same-origin' })
+            .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(function (list) {
+                list = Array.isArray(list) ? list : [];
+                filesCache = list;
+                container.innerHTML = '<div style="background:var(--card-bg,#fff);border:1px solid var(--border-color,#e2e8f0);border-radius:8px;padding:6px;">' +
+                    (list.length ? fileRowsHtml(list, false)
+                        : '<div style="padding:0.9rem;color:var(--text-tertiary,#94a3b8);font-size:0.85rem;text-align:center;">No office files yet. Add them in Edit Clinic, under Office Files.</div>') +
+                    '</div>';
+            })
+            .catch(function (e) {
+                container.innerHTML = '<div style="color:#b91c1c;font-size:0.85rem;padding:0.5rem;">Could not load files (' + esc(e.message) + ').</div>';
+            });
+    }
+    window.rdShowOfficeFilesTab = showOfficeFilesTab;
 
     function loadFiles() {
         var box = document.getElementById('officeFilesList');
