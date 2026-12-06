@@ -771,4 +771,33 @@ module.exports = async function (context, req) {
     }
 };
 
+// Local (non-proxied) path: the Clinics table may not have columns for the extra
+// fields (logo, website, default dentist, taxonomy, NPI, TIN, legal name/address).
+// Store those in ClinicSupplementFields after a successful save and merge them back
+// on read, the same way the proxied path does. Only runs after the local handler
+// succeeded, so tenant scoping and permissions are unchanged.
+const LOCAL_SUPPLEMENT_FIELDS = ['website', 'defaultDentist', 'taxonomyNumber', 'clinicNPI', 'clinicTIN', 'legalName', 'legalAddress', 'logo'];
+const localClinicHandler = module.exports;
+module.exports = async function (context, req) {
+    await localClinicHandler(context, req);
+    if (shouldProxyClinicRequest(req)) return;
+    const res = context.res || {};
+    const status = Number(res.status || 200);
+    if (status < 200 || status >= 300) return;
+    const method = String(req.method || '').toUpperCase();
+    try {
+        if ((method === 'POST' || method === 'PUT') && req.body && typeof req.body === 'object') {
+            const clinicId = getSupplementClinicId(req, { body: res.body });
+            await saveClinicSupplement(context, clinicId, { ...req.body, _clinicSupplementFields: LOCAL_SUPPLEMENT_FIELDS });
+            if (res.body && typeof res.body === 'object') res.body = await mergeClinicSupplements(context, res.body);
+        } else if (method === 'GET' && res.body && typeof res.body === 'object') {
+            res.body = await mergeClinicSupplements(context, res.body);
+        } else if (method === 'DELETE' && req.params && req.params.id) {
+            await deleteClinicSupplement(context, String(req.params.id).trim());
+        }
+    } catch (error) {
+        context.log.warn('Clinic supplement step failed:', error?.message || error);
+    }
+};
+
 module.exports = require('../shared/auth').withAuth(require('../shared/permissions').guardMethods(module.exports, { POST: ['clinics', 'create'], PUT: ['clinics', 'edit'], DELETE: ['clinics', 'delete'] }, { skip: shouldProxyClinicRequest }));
