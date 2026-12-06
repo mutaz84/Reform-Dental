@@ -1679,7 +1679,7 @@
     <link rel="stylesheet" href="forms-builder.css?v=20261202-onboarding-v235">
     <link rel="stylesheet" href="ui-tweaks.css?v=20261206-ui30">
     <script src="user-menu.js?v=20261205-um3" defer></script>
-    <script src="office-plan.js?v=20261206-plan6" defer></script>
+    <script src="office-plan.js?v=20261206-plan7" defer></script>
     <script src="reform-ux.js?v=20261125-ux8" defer></script>
     <script src="forms-render.js?v=20261202-onboarding-v235" defer></script>
     <script src="forms-templates.js?v=20261202-onboarding-v235" defer></script>
@@ -25806,55 +25806,31 @@
         }
 
         function renderOfficeViewPlanInfo(office) {
-            const canManage = canManageOfficeInfoSettings();
+            // Read-only on the clinic profile: the plan plus View and Print.
+            // The plan is changed in Edit Clinic > Emergency Evacuation Plan.
             const esc = (typeof escapeHtml === 'function') ? escapeHtml : (value) => String(value || '');
             const plan = currentOfficeInfo || {};
-            const title = plan.title || 'Office Plan';
-            const description = plan.description || '';
             const imageUrl = plan.imageUrl || '';
-            const imageUrlInputValue = isEmbeddedOfficePlanImageUrl(imageUrl) ? '' : imageUrl;
+            const description = plan.description || '';
             const uploadDate = plan.uploadDate ? new Date(plan.uploadDate).toLocaleString() : '';
+            const btn = 'padding: 0.5rem 0.9rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary); cursor: pointer; font-weight: 600;';
 
             return `
-                <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr); gap: 1rem; align-items: start;">
-                    <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; min-height: 240px;">
-                        <div style="display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; margin-bottom: 0.75rem; flex-wrap: wrap;">
-                            <div>
-                                <div style="color: var(--text-primary); font-weight: 700; font-size: 1.05rem;">${esc(title)}</div>
-                                <div style="color: var(--text-secondary); font-size: 0.88rem; margin-top: 0.2rem;">${esc(description || 'Clinic plan information')}</div>
-                            </div>
-                            ${uploadDate ? `<div style="color: var(--text-tertiary); font-size: 0.78rem;">${esc(uploadDate)}</div>` : ''}
+                <div style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem;">
+                    <div style="display: flex; justify-content: space-between; gap: 1rem; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap;">
+                        <div>
+                            <div style="color: var(--text-primary); font-weight: 700; font-size: 1.05rem;">Emergency Evacuation Plan</div>
+                            ${uploadDate ? `<div style="color: var(--text-tertiary); font-size: 0.78rem; margin-top: 0.2rem;">Updated ${esc(uploadDate)}</div>` : ''}
                         </div>
-                        ${imageUrl
-                            ? `<div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; text-align: center;">${window.rdOfficePlanMediaHtml ? window.rdOfficePlanMediaHtml(imageUrl, '46vh') : `<img src="${esc(imageUrl)}" alt="Clinic Plan" style="max-width: 100%; max-height: 46vh; object-fit: contain; border-radius: 8px; cursor: pointer;" onclick="viewFullScreenImage(this)">`}</div>`
-                            : `<div style="padding: 2.5rem 1rem; text-align: center; color: var(--text-tertiary); background: var(--bg-secondary); border: 1px dashed var(--border-color); border-radius: 8px;"><i class="fas fa-map-marked-alt" style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.35;"></i><div>No plan info saved yet.</div></div>`}
+                        ${imageUrl ? `<div style="display: flex; gap: 0.5rem;">
+                            <button type="button" onclick="window.rdViewEvacuationPlan && window.rdViewEvacuationPlan()" style="${btn}"><i class="fas fa-eye" style="margin-right: 0.45rem;"></i>View</button>
+                            <button type="button" onclick="window.rdPrintEvacuationPlan && window.rdPrintEvacuationPlan()" style="${btn}"><i class="fas fa-print" style="margin-right: 0.45rem;"></i>Print</button>
+                        </div>` : ''}
                     </div>
-                    <div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; opacity: ${canManage ? '1' : '0.65'};">
-                        <h4 style="margin: 0 0 0.9rem 0; color: var(--text-primary);">Manage Plan Info</h4>
-                        ${!canManage ? `<div style="color: var(--text-tertiary); font-size: 0.9rem;">You do not have permission to edit plan info.</div>` : `
-                            <div class="form-group" style="margin-bottom: 0.85rem;">
-                                <label for="officeViewPlanTitle">Plan Title</label>
-                                <input id="officeViewPlanTitle" type="text" maxlength="100" value="${esc(title)}" style="width: 100%; padding: 0.7rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary);">
-                            </div>
-                            <div class="form-group" style="margin-bottom: 0.85rem;">
-                                <label for="officeViewPlanDescription">Description</label>
-                                <textarea id="officeViewPlanDescription" style="width: 100%; min-height: 86px; padding: 0.7rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary); resize: vertical;">${esc(description)}</textarea>
-                            </div>
-                            <div class="form-group" style="margin-bottom: 0.85rem;">
-                                <label for="officeViewPlanUrl">Image URL</label>
-                                <input id="officeViewPlanUrl" type="text" value="${esc(imageUrlInputValue)}" placeholder="https://..." style="width: 100%; padding: 0.7rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary);">
-                            </div>
-                            <div class="form-group" style="margin-bottom: 0.85rem;">
-                                <label for="officeViewPlanUpload">Upload Image or PDF</label>
-                                <input id="officeViewPlanUpload" type="file" accept="image/*,application/pdf,.pdf" style="width: 100%; padding: 0.7rem; border: 1px dashed var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary); cursor: pointer;">
-                                ${isEmbeddedOfficePlanImageUrl(imageUrl) ? `<div style="margin-top: 0.45rem; color: var(--text-tertiary); font-size: 0.82rem;"><i class="fas fa-check-circle" style="color: #10b981; margin-right: 0.35rem;"></i>Uploaded image saved. Choose another file to replace it.</div>` : ''}
-                            </div>
-                            <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
-                                <button type="button" onclick="clearOfficeViewPlanInfo()" style="padding: 0.65rem 1rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary); cursor: pointer; font-weight: 600;"><i class="fas fa-eraser" style="margin-right: 0.45rem;"></i>Clear</button>
-                                <button type="button" onclick="saveOfficeViewPlanInfo()" style="padding: 0.65rem 1rem; border: none; border-radius: 8px; background: #10b981; color: white; cursor: pointer; font-weight: 600;"><i class="fas fa-save" style="margin-right: 0.45rem;"></i>Save Plan Info</button>
-                            </div>
-                        `}
-                    </div>
+                    ${imageUrl
+                        ? `<div style="text-align: center;">${window.rdOfficePlanMediaHtml ? window.rdOfficePlanMediaHtml(imageUrl, '46vh') : `<img src="${esc(imageUrl)}" alt="Emergency Evacuation Plan" style="max-width: 100%; max-height: 46vh; object-fit: contain;">`}</div>
+                           ${description ? `<div style="margin-top: 0.6rem; color: var(--text-secondary); font-size: 0.85rem; white-space: pre-wrap;">${esc(description)}</div>` : ''}`
+                        : `<div style="padding: 2.5rem 1rem; text-align: center; color: var(--text-tertiary); border: 1px dashed var(--border-color); border-radius: 8px;"><i class="fas fa-map-marked-alt" style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.35;"></i><div>No evacuation plan saved yet. Add it in Edit Clinic.</div></div>`}
                 </div>`;
         }
 

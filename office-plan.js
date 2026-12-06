@@ -117,7 +117,9 @@
         }
         var clinic = '';
         try { clinic = (document.getElementById('newOfficeName') || {}).value || ''; } catch (_) {}
-        var notes = (document.getElementById('clinicEditPlanDescription') || {}).value || '';
+        if (!clinic) { var vn = document.getElementById('officeViewClinicName'); clinic = vn ? vn.textContent.trim() : ''; }
+        var notesEl = document.getElementById('clinicEditPlanDescription');
+        var notes = (notesEl && notesEl.value) || ((window.currentOfficeInfo || (typeof currentOfficeInfo !== 'undefined' ? currentOfficeInfo : null) || {}).description || '');
         var win = window.open('', '_blank');
         if (!win) { if (typeof window.showNotification === 'function') window.showNotification('Allow pop-ups to print the plan.', 'warning'); return; }
         win.document.write('<!doctype html><html><head><title>Emergency Evacuation Plan</title>' +
@@ -335,6 +337,23 @@
         else if (b.getAttribute('data-of-act') === 'delete') deleteFile(id);
     });
 
+    // Open the saved plan full size in a new tab (PDF in the browser's viewer, image on its own page)
+    function viewEvacuationPlan() {
+        var plan = window.currentOfficeInfo || (typeof currentOfficeInfo !== 'undefined' ? currentOfficeInfo : null) || {};
+        var u = String(plan.imageUrl || '');
+        if (!u) { notify('No evacuation plan saved yet.', 'warning'); return; }
+        if (isPdfUrl(u)) {
+            var w = window.open(/^data:application\/pdf/i.test(u) ? pdfViewUrl(u) : u, '_blank');
+            if (!w) notify('Allow pop-ups to view the plan.', 'warning');
+            return;
+        }
+        var win = window.open('', '_blank');
+        if (!win) { notify('Allow pop-ups to view the plan.', 'warning'); return; }
+        win.document.write('<!doctype html><html><head><title>Emergency Evacuation Plan</title><style>body{margin:0;background:#f1f5f9;font-family:Arial,sans-serif}img{max-width:100%;display:block;margin:0 auto;background:#fff}</style></head><body><img src="' + esc(u) + '"></body></html>');
+        win.document.close();
+    }
+
+    window.rdViewEvacuationPlan = viewEvacuationPlan;
     window.rdPrintEvacuationPlan = printEvacuationPlan;
     window.rdLoadOfficeFiles = loadFiles;
     window.rdAddOfficeFile = addFile;
