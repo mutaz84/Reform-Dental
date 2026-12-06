@@ -1679,6 +1679,7 @@
     <link rel="stylesheet" href="forms-builder.css?v=20261202-onboarding-v235">
     <link rel="stylesheet" href="ui-tweaks.css?v=20261205-ui22">
     <script src="user-menu.js?v=20261205-um3" defer></script>
+    <script src="office-plan.js?v=20261205-plan1" defer></script>
     <script src="reform-ux.js?v=20261125-ux8" defer></script>
     <script src="forms-render.js?v=20261202-onboarding-v235" defer></script>
     <script src="forms-templates.js?v=20261202-onboarding-v235" defer></script>
@@ -25820,7 +25821,7 @@
                             ${uploadDate ? `<div style="color: var(--text-tertiary); font-size: 0.78rem;">${esc(uploadDate)}</div>` : ''}
                         </div>
                         ${imageUrl
-                            ? `<div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; text-align: center;"><img src="${esc(imageUrl)}" alt="Clinic Plan" style="max-width: 100%; max-height: 46vh; object-fit: contain; border-radius: 8px; cursor: pointer;" onclick="viewFullScreenImage(this)"></div>`
+                            ? `<div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; text-align: center;">${window.rdOfficePlanMediaHtml ? window.rdOfficePlanMediaHtml(imageUrl, '46vh') : `<img src="${esc(imageUrl)}" alt="Clinic Plan" style="max-width: 100%; max-height: 46vh; object-fit: contain; border-radius: 8px; cursor: pointer;" onclick="viewFullScreenImage(this)">`}</div>`
                             : `<div style="padding: 2.5rem 1rem; text-align: center; color: var(--text-tertiary); background: var(--bg-secondary); border: 1px dashed var(--border-color); border-radius: 8px;"><i class="fas fa-map-marked-alt" style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.35;"></i><div>No plan info saved yet.</div></div>`}
                     </div>
                     <div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; opacity: ${canManage ? '1' : '0.65'};">
@@ -25839,8 +25840,8 @@
                                 <input id="officeViewPlanUrl" type="text" value="${esc(imageUrlInputValue)}" placeholder="https://..." style="width: 100%; padding: 0.7rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary);">
                             </div>
                             <div class="form-group" style="margin-bottom: 0.85rem;">
-                                <label for="officeViewPlanUpload">Upload Image</label>
-                                <input id="officeViewPlanUpload" type="file" accept="image/*" style="width: 100%; padding: 0.7rem; border: 1px dashed var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary); cursor: pointer;">
+                                <label for="officeViewPlanUpload">Upload Image or PDF</label>
+                                <input id="officeViewPlanUpload" type="file" accept="image/*,application/pdf,.pdf" style="width: 100%; padding: 0.7rem; border: 1px dashed var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-primary); cursor: pointer;">
                                 ${isEmbeddedOfficePlanImageUrl(imageUrl) ? `<div style="margin-top: 0.45rem; color: var(--text-tertiary); font-size: 0.82rem;"><i class="fas fa-check-circle" style="color: #10b981; margin-right: 0.35rem;"></i>Uploaded image saved. Choose another file to replace it.</div>` : ''}
                             </div>
                             <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
@@ -25853,7 +25854,7 @@
         }
 
         function isEmbeddedOfficePlanImageUrl(value) {
-            return /^data:image\//i.test(String(value || ''));
+            return /^data:(image\/|application\/pdf)/i.test(String(value || ''));
         }
 
         async function readOfficePlanPhotoUpload(inputId) {
@@ -25861,9 +25862,25 @@
             const file = input?.files?.[0];
             if (!file) return '';
 
-            if (!String(file.type || '').startsWith('image/')) {
-                showNotification('Please choose an image file for the office plan.', 'error');
-                throw new Error('Invalid office plan image file type.');
+            const isPdf = String(file.type || '').toLowerCase() === 'application/pdf' || /\.pdf$/i.test(String(file.name || ''));
+            if (!isPdf && !String(file.type || '').startsWith('image/')) {
+                showNotification('Please choose an image or a PDF for the office plan.', 'error');
+                throw new Error('Invalid office plan file type.');
+            }
+            if (isPdf) {
+                // PDFs are stored as-is (no resizing); keep them small enough for the database.
+                const maxPdfBytes = 1.8 * 1024 * 1024;
+                if (file.size > maxPdfBytes) {
+                    showNotification('Please choose an office plan PDF under 1.8 MB.', 'error');
+                    throw new Error('Office plan PDF is too large.');
+                }
+                const pdfUrl = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ''));
+                    reader.onerror = () => reject(new Error('Unable to read office plan PDF.'));
+                    reader.readAsDataURL(file);
+                });
+                return pdfUrl.replace(/^data:[^;,]*/i, 'data:application/pdf');
             }
 
             const maxBytes = 10 * 1024 * 1024;
@@ -25981,6 +25998,7 @@
             if (descriptionInput) descriptionInput.value = plan.description || '';
             if (urlInput) urlInput.value = hasUploadedImage ? '' : (plan.imageUrl || '');
             if (uploadInput) uploadInput.value = '';
+            if (typeof window.rdShowClinicPlanPreview === 'function') window.rdShowClinicPlanPreview(plan.imageUrl || '');
             if (uploadStatus) {
                 uploadStatus.innerHTML = hasUploadedImage ? '<i class="fas fa-check-circle" style="color: #10b981; margin-right: 0.35rem;"></i>Uploaded image saved. Choose another file to replace it.' : '';
             }
@@ -26028,6 +26046,7 @@
             if (urlInput) urlInput.value = '';
             if (uploadInput) uploadInput.value = '';
             if (uploadStatus) uploadStatus.innerHTML = '';
+            if (typeof window.rdShowClinicPlanPreview === 'function') window.rdShowClinicPlanPreview('');
             currentOfficeInfo = { title: 'Office Plan', description: '', imageUrl: '', uploadDate: new Date().toISOString() };
             await saveClinicEditPlanInfo();
         }
@@ -96890,11 +96909,12 @@ document.addEventListener('keydown', function(e) {
                                 <input type="text" id="clinicEditPlanUrl" maxlength="800" placeholder="https://...">
                             </div>
                             <div class="form-group" style="margin-bottom: 0;">
-                                <label for="clinicEditPlanUpload">Upload Image</label>
-                                <input type="file" id="clinicEditPlanUpload" accept="image/*" style="width: 100%; padding: 0.65rem; border: 1px dashed var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); cursor: pointer;">
+                                <label for="clinicEditPlanUpload">Upload Image or PDF</label>
+                                <input type="file" id="clinicEditPlanUpload" accept="image/*,application/pdf,.pdf" style="width: 100%; padding: 0.65rem; border: 1px dashed var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); cursor: pointer;">
                                 <div id="clinicEditPlanUploadStatus" style="margin-top: 0.45rem; color: var(--text-tertiary); font-size: 0.82rem;"></div>
                             </div>
                         </div>
+                        <div id="clinicEditPlanPreview" class="rd-plan-preview" style="display: none; margin-bottom: 1rem;"></div>
                         <div class="form-group" style="margin-bottom: 1rem;">
                             <label for="clinicEditPlanDescription">Plan Description</label>
                             <textarea id="clinicEditPlanDescription" placeholder="Notes about this office plan..." style="width: 100%; min-height: 70px; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); resize: vertical;"></textarea>
@@ -101054,7 +101074,7 @@ function renderOfficeInfoCard(clinic, plan = {}) {
                     ${planDateText ? `<div style="font-size: 0.78rem; color: var(--text-tertiary);">${planDateText}</div>` : ''}
                 </div>
                 ${planImageUrl
-                    ? `<div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; text-align: center;"><img src="${planImageUrl}" alt="Office Plan" style="max-width: 100%; max-height: 52vh; object-fit: contain; border-radius: 8px; cursor: pointer;" onclick="viewFullScreenImage(this)"></div>`
+                    ? `<div style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 1rem; text-align: center;">${window.rdOfficePlanMediaHtml ? window.rdOfficePlanMediaHtml(planImageUrl, '52vh') : `<img src="${planImageUrl}" alt="Office Plan" style="max-width: 100%; max-height: 52vh; object-fit: contain; border-radius: 8px; cursor: pointer;" onclick="viewFullScreenImage(this)">`}</div>`
                     : `<div style="padding: 2rem; text-align: center; color: var(--text-tertiary); background: var(--bg-secondary); border: 1px dashed var(--border-color); border-radius: 8px;"><i class="fas fa-map-marked-alt" style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.35;"></i><div>No office plan image saved yet.</div></div>`}
             </div>`;
 
