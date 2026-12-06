@@ -147,7 +147,7 @@
         var box = document.getElementById('officeFilesList');
         if (!box) return;
         if (!filesCache.length) {
-            box.innerHTML = '<div style="padding:0.9rem;border:1px dashed var(--border-color,#e2e8f0);border-radius:8px;color:var(--text-tertiary,#94a3b8);font-size:0.85rem;text-align:center;">No office files yet. Add one below.</div>';
+            box.innerHTML = '<div style="padding:0.9rem;border:1px dashed var(--border-color,#e2e8f0);border-radius:8px;color:var(--text-tertiary,#94a3b8);font-size:0.85rem;text-align:center;">No office files yet. Click Add Files below.</div>';
             return;
         }
         box.innerHTML = filesCache.map(function (f) {
@@ -184,38 +184,92 @@
         });
     }
 
-    function addFile() {
-        var nameEl = document.getElementById('officeFileName');
-        var fileEl = document.getElementById('officeFileUpload');
+    // Files picked but not uploaded yet: [{file, name, isPdf, error}]
+    var pending = [];
+
+    function defaultName(fileName) {
+        return String(fileName || '').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function renderPending() {
+        var box = document.getElementById('officeFilePending');
         var btn = document.getElementById('officeFileAddBtn');
-        var name = String(nameEl && nameEl.value || '').trim();
-        var file = fileEl && fileEl.files && fileEl.files[0];
-        if (!name) { notify('Please give the file a name (for example "Electrical Plan").', 'warning'); if (nameEl) nameEl.focus(); return; }
-        if (!file) { notify('Please choose a PDF or image to upload.', 'warning'); return; }
-        var isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name || '');
-        if (!isPdf && String(file.type || '').indexOf('image/') !== 0) { notify('Please choose a PDF or an image.', 'error'); return; }
-        if (file.size > 2 * 1024 * 1024) { notify('That file is too large. Please keep it under 2 MB.', 'error'); return; }
-        if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin" style="margin-right:0.45rem;"></i>Uploading...'; }
-        readAsDataUrl(file).then(function (data) {
-            if (isPdf) data = data.replace(/^data:[^;,]*/i, 'data:application/pdf');
+        if (btn) {
+            btn.style.display = pending.length ? '' : 'none';
+            if (!btn.disabled) btn.innerHTML = '<i class="fas fa-upload" style="margin-right:0.45rem;"></i>Upload ' + pending.length + (pending.length === 1 ? ' file' : ' files');
+        }
+        if (!box) return;
+        if (!pending.length) { box.innerHTML = ''; return; }
+        box.innerHTML = '<div style="font-size:0.78rem;font-weight:700;color:var(--text-secondary,#64748b);margin:0 0 6px;">Ready to upload — rename any file if you like</div>' +
+            pending.map(function (p, i) {
+                return '<div style="display:flex;align-items:center;gap:10px;padding:6px 10px;border:1px dashed var(--border-color,#e2e8f0);border-radius:8px;margin-bottom:6px;background:var(--bg-secondary,#f8fafc);">' +
+                    '<i class="fas ' + (p.isPdf ? 'fa-file-pdf' : 'fa-file-image') + '" style="color:' + (p.isPdf ? '#dc2626' : '#0f5e75') + ';font-size:1.1rem;width:18px;text-align:center;"></i>' +
+                    '<div style="flex:1;min-width:0;"><input type="text" data-of-pending-name="' + i + '" value="' + esc(p.name) + '" maxlength="200" list="officeFileNameSuggestions" style="width:100%;padding:5px 8px;border:1px solid var(--border-color,#e2e8f0);border-radius:6px;font-size:0.86rem;font-weight:600;">' +
+                    '<div style="font-size:0.72rem;color:' + (p.error ? '#b91c1c' : 'var(--text-tertiary,#94a3b8)') + ';margin-top:2px;">' + esc(p.error || [p.file.name, fmtSize(p.file.size)].join(' · ')) + '</div></div>' +
+                    '<button type="button" data-of-act="unpick" data-of-idx="' + i + '" title="Remove from list" style="padding:5px 9px;border:1px solid var(--border-color,#e2e8f0);border-radius:7px;background:transparent;cursor:pointer;font-size:12px;color:var(--text-secondary,#64748b);"><i class="fas fa-times"></i></button>' +
+                    '</div>';
+            }).join('');
+    }
+
+    function onPick(e) {
+        var input = e.target;
+        Array.prototype.forEach.call(input.files || [], function (file) {
+            var isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name || '');
+            var isImg = String(file.type || '').indexOf('image/') === 0;
+            if (!isPdf && !isImg) { notify('"' + file.name + '" was skipped: only PDF or image files.', 'warning'); return; }
+            if (file.size > 2 * 1024 * 1024) { notify('"' + file.name + '" was skipped: it is over 2 MB.', 'warning'); return; }
+            pending.push({ file: file, name: defaultName(file.name), isPdf: isPdf });
+        });
+        input.value = '';
+        renderPending();
+    }
+
+    function uploadOne(p) {
+        return readAsDataUrl(p.file).then(function (data) {
+            if (p.isPdf) data = data.replace(/^data:[^;,]*/i, 'data:application/pdf');
             return fetch(API, {
                 method: 'POST', credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: name, fileName: file.name, data: data })
+                body: JSON.stringify({ name: p.name, fileName: p.file.name, data: data })
             });
         }).then(function (r) {
             return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; });
-        }).then(function () {
-            notify('"' + name + '" added to office files.', 'success');
-            if (nameEl) nameEl.value = '';
-            if (fileEl) fileEl.value = '';
-            return loadFiles();
-        }).catch(function (e) {
-            notify('Could not add the file: ' + e.message, 'error');
-        }).then(function () {
-            if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-plus" style="margin-right:0.45rem;"></i>Add New File'; }
         });
     }
+
+    function addFile() {
+        var btn = document.getElementById('officeFileAddBtn');
+        if (!pending.length) { notify('Click "Add Files" to choose PDFs or images first.', 'warning'); return; }
+        var blank = pending.findIndex(function (p) { return !String(p.name || '').trim(); });
+        if (blank >= 0) {
+            notify('Please give every file a name.', 'warning');
+            var el = document.querySelector('[data-of-pending-name="' + blank + '"]'); if (el) el.focus();
+            return;
+        }
+        pending.forEach(function (p) { p.name = p.name.trim(); p.error = ''; });
+        if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin" style="margin-right:0.45rem;"></i>Uploading...'; }
+        var done = 0, failed = [];
+        var chain = Promise.resolve();
+        pending.slice().forEach(function (p) {
+            chain = chain.then(function () {
+                return uploadOne(p).then(function () { done++; }, function (e) { p.error = 'Not uploaded: ' + e.message; failed.push(p); });
+            });
+        });
+        chain.then(function () {
+            pending = failed;
+            if (done) notify(done + (done === 1 ? ' file' : ' files') + ' added to office files.', 'success');
+            if (failed.length) notify(failed.length + ' could not be uploaded. See the list for details.', 'error');
+            if (btn) btn.disabled = false;
+            renderPending();
+            return loadFiles();
+        });
+    }
+
+    document.addEventListener('change', function (e) { if (e.target && e.target.id === 'officeFileUpload') onPick(e); });
+    document.addEventListener('input', function (e) {
+        var i = e.target && e.target.getAttribute && e.target.getAttribute('data-of-pending-name');
+        if (i !== null && i !== undefined && pending[+i]) pending[+i].name = e.target.value;
+    });
 
     function viewFile(id) {
         var w = window.open('', '_blank');
@@ -252,6 +306,7 @@
         if (!b) return;
         e.preventDefault();
         var id = b.getAttribute('data-of-id');
+        if (b.getAttribute('data-of-act') === 'unpick') { pending.splice(+b.getAttribute('data-of-idx'), 1); renderPending(); return; }
         if (b.getAttribute('data-of-act') === 'view') viewFile(id);
         else if (b.getAttribute('data-of-act') === 'delete') deleteFile(id);
     });
