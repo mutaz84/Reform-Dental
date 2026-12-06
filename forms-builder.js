@@ -89,7 +89,7 @@
         }).join('');
         return '<div class="rfb" data-rd-keep-colors="1">' +
             '<div class="rfb-top">' +
-                '<div class="rfb-title"><i class="fas fa-file-signature"></i> Patient Forms</div>' +
+                '<div class="rfb-title"><i class="fas fa-file-signature"></i> Stationary</div>' +
                 '<div class="rfb-tabs"><button class="rfb-tab on" data-tab="design" type="button" data-rd-btn="skip"><i class="fas fa-pen-ruler"></i> Forms</button>' +
                 '<button class="rfb-tab" data-tab="sent" type="button" data-rd-btn="skip"><i class="fas fa-inbox"></i> Sent to patients <span class="rfb-badge" id="rfbBadge"></span></button></div>' +
                 '<span class="rfb-spacer"></span>' +
