@@ -153,7 +153,7 @@
         box.innerHTML = filesCache.map(function (f) {
             var pdf = /pdf/i.test(f.MimeType || '') || /\.pdf$/i.test(f.FileName || '');
             var date = f.UploadedAt ? new Date(f.UploadedAt).toLocaleDateString() : '';
-            return '<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border-color,#e2e8f0);border-radius:8px;margin-bottom:6px;background:var(--bg-primary,#fff);">' +
+            return '<div class="rd-office-file-row" style="display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:8px;">' +
                 '<i class="fas ' + (pdf ? 'fa-file-pdf' : 'fa-file-image') + '" style="color:' + (pdf ? '#dc2626' : '#0f5e75') + ';font-size:1.1rem;width:18px;text-align:center;"></i>' +
                 '<div style="flex:1;min-width:0;"><div style="font-weight:700;font-size:0.88rem;color:var(--text-primary,#0f172a);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(f.Name) + '</div>' +
                 '<div style="font-size:0.75rem;color:var(--text-tertiary,#94a3b8);">' + esc([f.FileName, fmtSize(f.SizeBytes), date].filter(Boolean).join(' · ')) + '</div></div>' +
